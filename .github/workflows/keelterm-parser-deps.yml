@@ -1,0 +1,35 @@
+name: KeelTerm parser dependency preparation
+on:
+  push:
+    branches: ['keelterm/integration-wazero']
+    paths: ['.github/workflows/keelterm-parser-deps.yml']
+permissions:
+  contents: read
+jobs:
+  parser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - name: Fetch pinned Go shell syntax parser
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/parser"; cd "$RUNNER_TEMP/parser"
+          go mod init parser-deps
+          go mod edit -go=1.25.0
+          go mod edit -require=mvdan.cc/sh/v3@v3.12.0
+          printf 'package parserdeps\nimport _ "mvdan.cc/sh/v3/syntax"\n' > deps.go
+          go mod tidy
+          go mod vendor
+          tar -czf parser-vendor.tar.gz vendor go.mod go.sum
+          sha256sum parser-vendor.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: keelterm-parser-deps
+          path: |
+            ${{ runner.temp }}/parser/parser-vendor.tar.gz
+            ${{ runner.temp }}/parser/SHA256SUMS
