@@ -375,6 +375,7 @@ class AppContainer(val appContext: Context) {
             manager = { automation },
         ),
     )
+        .withExtra(listOf(com.androidharness.app.keelterm.WazeroTool(com.androidharness.app.keelterm.WasmModuleStore(appContext))))
     val mcp = com.androidharness.app.tools.mcp.McpManager(appContext, linuxEnv, keys, codeGraph, configuration)
     val github = com.androidharness.app.github.GitHubAuth(BuildConfig.GITHUB_CLIENT_ID,
         keys::githubCredential, keys::putGitHubCredential, { refreshGitHubAuth() })

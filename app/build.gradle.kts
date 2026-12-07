@@ -39,7 +39,14 @@ val hasNdk: Boolean = run {
     sdk.resolve("ndk/$pinnedNdk").isDirectory
 }
 
+val enableKeelWazero = providers.gradleProperty("keelWazero").map { it == "true" }.getOrElse(false)
+if (enableKeelWazero) {
+    require(distributionChannel == "github") { "Wazero integration is currently github distribution only" }
+    require(hasNdk) { "Wazero requires the pinned NDK" }
+}
+
 android {
+    if (enableKeelWazero) sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/keelWazero/jniLibs"))
     if (distributionChannel == "play") dynamicFeatures += setOf(":local_gpu")
     sourceSets.getByName("main").java.srcDir("src/${distributionChannel}Delivery/java")
     namespace = "com.androidharness.app"
@@ -325,4 +332,16 @@ if (hasNdk) androidComponents.onVariants { variant ->
     }
     // Play authenticates native splits itself; its base APK has no download manifest.
     if (distributionChannel == "github") variant.sources.assets?.addGeneratedSourceDirectory(prepare, PrepareGpuRuntime::assetDirectory)
+}
+
+// Explicitly opt in so existing upstream builds and all existing executors are unchanged.
+if (enableKeelWazero) {
+    val buildKeelWazero by tasks.registering(Exec::class) {
+        val sdk = System.getenv("ANDROID_HOME") ?: error("Set ANDROID_HOME")
+        environment("ANDROID_NDK_HOME", file("$sdk/ndk/$pinnedNdk").absolutePath)
+        commandLine("bash", rootProject.file("keelterm/wasm/build-android.sh").absolutePath)
+        inputs.dir(rootProject.file("keelterm/wasm"))
+        outputs.dir(layout.buildDirectory.dir("generated/keelWazero/jniLibs"))
+    }
+    tasks.named("preBuild").configure { dependsOn(buildKeelWazero) }
 }
