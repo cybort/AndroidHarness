@@ -28,7 +28,7 @@ func WasmCancel(id C.longlong){jobs.Lock();defer jobs.Unlock();if j:=jobs.m[int6
 func WasmRelease(id C.longlong){jobs.Lock();defer jobs.Unlock();if j:=jobs.m[int64(id)];j!=nil{j.cancel();delete(jobs.m,int64(id))}}
 //export WasmRun
 func WasmRun(id C.longlong,module unsafe.Pointer,n C.int,request unsafe.Pointer,k C.int)*C.char{
- if module==nil||request==nil||n<8||n>sandbox.MaxModule||k<2||k>262144{return answer(sandbox.Result{Error:"invalid request size"})}
+ if module==nil||request==nil||n<8||n>sandbox.MaxModule||k<2||k>524288{return answer(sandbox.Result{Error:"invalid request size"})}
  jobs.Lock();j:=jobs.m[int64(id)]
  if j==nil||j.started{jobs.Unlock();return answer(sandbox.Result{Error:"unknown or used job"})}
  j.started=true;jobs.Unlock()

@@ -344,4 +344,5 @@ if (enableKeelWazero) {
         outputs.dir(layout.buildDirectory.dir("generated/keelWazero/jniLibs"))
     }
     tasks.named("preBuild").configure { dependsOn(buildKeelWazero) }
+    tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach { dependsOn(buildKeelWazero) }
 }

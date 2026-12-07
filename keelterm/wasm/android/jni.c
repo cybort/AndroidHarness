@@ -8,7 +8,7 @@ JNIEXPORT void JNICALL Java_com_androidharness_app_keelterm_WazeroNative_release
 JNIEXPORT jbyteArray JNICALL Java_com_androidharness_app_keelterm_WazeroNative_runJob(JNIEnv *e,jobject self,jlong id,jbyteArray wasm,jbyteArray request){
  if(!wasm||!request)return NULL;
  jsize n=(*e)->GetArrayLength(e,wasm), k=(*e)->GetArrayLength(e,request);
- if(n<8||n>8388608||k<2||k>262144)return NULL;
+ if(n<8||n>8388608||k<2||k>524288)return NULL;
  jbyte *b=(*e)->GetByteArrayElements(e,wasm,NULL);if(!b)return NULL;
  jbyte *q=(*e)->GetByteArrayElements(e,request,NULL);
  if(!q){(*e)->ReleaseByteArrayElements(e,wasm,b,JNI_ABORT);return NULL;}

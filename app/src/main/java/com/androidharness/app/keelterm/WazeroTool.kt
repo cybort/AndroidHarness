@@ -57,3 +57,16 @@ internal class WazeroTool(private val store: WasmModuleStore) : Tool {
         ToolResult(false, e.message ?: "WASM execution failed")
     }
 }
+
+/** Discover approved identities without exposing paths or import privileges. */
+internal class WazeroListTool(private val store: WasmModuleStore) : Tool {
+    override val name = "wasm_list"
+    override val description = "List SHA-256 identifiers of user-approved WASI modules available for wasm_run."
+    override val isReadOnly = true
+    override val parametersSchema = Schema.obj(emptyMap())
+    override fun isAvailable(ctx: ToolContext): Boolean = WazeroNative.available && store.approved().isNotEmpty()
+    override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult =
+        withContext(Dispatchers.IO) {
+            ToolResult(true, JsonArray(store.approved().map { JsonPrimitive(it) }).toString())
+        }
+}

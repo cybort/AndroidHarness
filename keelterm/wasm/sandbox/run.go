@@ -38,11 +38,13 @@ type Result struct {
  Truncated bool `json:"truncated"`
 }
 func failure(err error) Result { return Result{Error: err.Error()} }
-type capped struct { bytes.Buffer; truncated bool }
+type capped struct { buf bytes.Buffer; truncated bool }
+func (w *capped) Len() int { return w.buf.Len() }
+func (w *capped) String() string { return w.buf.String() }
 func (w *capped) Write(p []byte) (int,error) {
  n:=len(p); remain:=MaxOutput-w.Len()
  if remain<n { w.truncated=true; p=p[:remain] }
- _,err:=w.Buffer.Write(p)
+ _,err:=w.buf.Write(p)
  return n,err
 }
 

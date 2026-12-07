@@ -43,7 +43,7 @@ internal class WasmModuleStore(context: Context) {
     }.keys.sorted()
 
     @Synchronized fun approve(bytes: ByteArray): String {
-        require(bytes.size <= MAX_WASM_BYTES)
+        boundedWasm(bytes.inputStream())
         val digest = wasmDigest(bytes)
         check(root.isDirectory || root.mkdirs()) { "Cannot create module directory" }
         val temp = File.createTempFile("module-", ".tmp", root)
