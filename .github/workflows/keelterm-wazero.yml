@@ -1,4 +1,4 @@
-name: KeelTerm wazero validation
+name: KeelTerm full integration
 on:
   push:
     branches: ['keelterm/**']
@@ -8,6 +8,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: keelterm-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: true
 jobs:
   wasi:
     runs-on: ubuntu-latest
@@ -29,24 +32,45 @@ jobs:
         run: KEEL_WASI_FIXTURE="${RUNNER_TEMP}/keel-guest.wasm" go test -mod=mod -race -v ./...
       - name: Static checks
         run: go vet -mod=mod ./...
-      - name: Prepare offline Go dependencies for local GUI builds
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: keelterm/core
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - name: Install SQLite headers
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - name: Fetch pinned dependencies
+        run: go mod download -modfile=wazero.mod
+      - name: Build real WASI guest
+        run: GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 go build -modfile=wazero.mod -mod=readonly -trimpath -o "$RUNNER_TEMP/keel-core-guest.wasm" ./examples/wasi-guest
+      - name: Test full core and all protocol fixtures
+        run: KEEL_WASI_FIXTURE="$RUNNER_TEMP/keel-core-guest.wasm" go test -modfile=wazero.mod -mod=readonly -tags 'sqlite wazero' -race -v ./...
+      - name: Vet and JS syntax checks
         run: |
-          mkdir -p "$RUNNER_TEMP/keel-go-build"
-          go mod vendor
-          cp go.mod go.sum "$RUNNER_TEMP/keel-go-build/"
-          tar -czf "$RUNNER_TEMP/keel-go-build/vendor.tar.gz" vendor
-          tar -C "$(go env GOROOT)" -czf "$RUNNER_TEMP/keel-go-build/go-linux-amd64.tar.gz" .
-          cd "$RUNNER_TEMP/keel-go-build"
-          sha256sum *.tar.gz go.mod go.sum > SHA256SUMS
+          go vet -modfile=wazero.mod -mod=readonly -tags 'sqlite wazero' ./...
+          node --check web/app.js
+          node --check web/terminal-ui.js
+      - name: Build all seven GUI targets
+        run: bash build.sh
+      - name: Build Linux SQLite version
+        run: CGO_ENABLED=1 go build -modfile=wazero.mod -mod=readonly -tags 'sqlite wazero' -trimpath -ldflags='-s -w' -o bin/keelterm-linux-amd64-sqlite .
+      - name: Checksums
+        run: (cd bin && sha256sum keelterm-* > SHA256SUMS)
       - uses: actions/upload-artifact@v7
         with:
-          name: keel-go-build-dependencies
-          path: ${{ runner.temp }}/keel-go-build
-          retention-days: 7
+          name: keelterm-cross-platform-gui
+          path: keelterm/core/bin/
   android:
-    needs: wasi
+    needs: [wasi, core]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
@@ -66,11 +90,13 @@ jobs:
       - name: Verify installed platform
         run: test -f "$ANDROID_HOME/platforms/android-37.0/android.jar" || test -f "$ANDROID_HOME/platforms/android-37/android.jar"
       - name: Build JNI libraries independently of Gradle
-        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" bash keelterm/wasm/build-android.sh
+        run: |
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" bash keelterm/wasm/build-android.sh
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" KEEL_ANDROID_OUT="$PWD/app/build/generated/keelCore/jniLibs" bash keelterm/core/android-bridge/build-android.sh
       - name: Install Vulkan shader compiler
         run: sudo apt-get update && sudo apt-get install -y glslc
       - name: JVM unit tests and APK
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug -PkeelWazero=true --no-daemon --stacktrace
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug -PkeelWazero=true -PkeelCore=true --no-daemon --stacktrace
       - name: Verify native libraries in APK
         run: |
           python3 - <<'PY'
@@ -78,15 +104,33 @@ jobs:
           apks=glob.glob('app/build/outputs/apk/debug/*.apk')
           assert apks, 'APK missing'
           for abi in ('arm64-v8a','x86_64'):
-              expected={f'lib/{abi}/libkeel_wazero.so',f'lib/{abi}/libkeel_wazero_jni.so'}
+              expected={f'lib/{abi}/{name}' for name in ('libkeel_wazero.so','libkeel_wazero_jni.so','libkeelterm.so','libkeel_jni.so')}
               assert any(expected.issubset(zipfile.ZipFile(a).namelist()) for a in apks),expected
           PY
       - uses: actions/upload-artifact@v7
         with:
-          name: keelterm-wazero-debug
+          name: keelterm-android-debug
           path: app/build/outputs/apk/debug/*.apk
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: keelterm-wazero-unit-tests
+          name: keelterm-android-unit-tests
           path: app/build/reports/tests/testDebugUnitTest
+      - name: Enable KVM access
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Android device smoke tests (x86-64 emulator)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: ./gradlew :app:connectedDebugAndroidTest -PkeelWazero=true -PkeelCore=true -Pandroid.testInstrumentationRunnerArguments.class=com.androidharness.app.keelterm.KeelIntegrationDeviceTest --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: keelterm-android-device-tests
+          path: app/build/reports/androidTests/connected/

@@ -53,8 +53,8 @@ if (enableKeelCore) {
 }
 
 android {
-    if (enableKeelCore) sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/keelCore/jniLibs"))
-    if (enableKeelWazero) sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/keelWazero/jniLibs"))
+    if (enableKeelCore) sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/keelCore/jniLibs").get().asFile)
+    if (enableKeelWazero) sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/keelWazero/jniLibs").get().asFile)
     if (distributionChannel == "play") dynamicFeatures += setOf(":local_gpu")
     sourceSets.getByName("main").java.srcDir("src/${distributionChannel}Delivery/java")
     namespace = "com.androidharness.app"
