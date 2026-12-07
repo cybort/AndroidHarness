@@ -24,3 +24,7 @@ The APK integration is opt-in (github distribution, arm64-v8a and x86_64). Unsup
 
 ## Security roadmap
 See [shared permission and approval roadmap](core/docs/PERMISSION-ROADMAP.md) for the next security milestones, including Android native-tool parity, desktop sandboxing, ACP/MCP and opt-in reviewer-assisted approvals. These are planned capabilities, not current security guarantees.
+
+## Shared core 0.5.3-preview
+
+See [core README](core/README.md) and [identity/session design](core/docs/IDENTITY-SESSION.md). The shared embedded Web GUI includes Identity/Workspace/Session configuration, file/HTTPS/WASI controls, approvals, and global trusted-native execution (`sandbox.trustedNative`, disabled until enabled by the operator). Original AndroidHarness shell/terminal remains separate and unchanged; the upstream native tool registry is not yet unified with the shared Go policy. Build with both `-PkeelWazero=true -PkeelCore=true`.
