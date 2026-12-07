@@ -74,3 +74,6 @@ SQLite 构建需要系统头文件与链接库，Windows/macOS/Android 的 SQLit
 
 ## 安全与限制
 模型、外部 ACP、MCP 都是受信配置，原生工具执行无 OS 沙箱；不要把本机授权交给不可信 endpoint 或程序。没有完整进程树隔离、真实商业 Harness 验证、设备运行验证或正式兼容性认证。GUI/C ABI 不等同于已完成 Android APK。数据目录备份后再升级；SQLite 的 legacy JSON 是导入快照不是实时备份。
+
+## 后续安全路线图
+文件、网络、环境变量、命令、ACP/MCP 与辅助 Agent 审批的统一能力模型、分阶段开发及验收标准见 [Permission roadmap](docs/PERMISSION-ROADMAP.md)。安全前置于多 Agent 编排；路线图为拟实施设计，不代表当前已具备相应 OS 强制隔离。

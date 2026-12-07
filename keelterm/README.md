@@ -21,3 +21,6 @@ Android Settings > Environment: import a local .wasm, review its SHA-256, explic
 Limits: 8 MiB module, 64 MiB guest linear memory, 30-second execution deadline, 64 KiB total input, 128 KiB each stdout/stderr, two active jobs. These are not OS process memory or CPU quotas. Parsing/compilation and runtime vulnerabilities remain part of the threat model. The same process and app UID are shared with AndroidHarness. Do not equate this with IsolatedService or a VM. Privileged/native tools run under their existing, separate policies.
 
 The APK integration is opt-in (github distribution, arm64-v8a and x86_64). Unsupported builds fail closed. No APK/device validation is asserted before CI/device results exist. Direct MCP server export, ACP client/server, full KeelTerm UI session backend, independent UID and workspace capability broker are subsequent integration tasks.
+
+## Security roadmap
+See [shared permission and approval roadmap](core/docs/PERMISSION-ROADMAP.md) for the next security milestones, including Android native-tool parity, desktop sandboxing, ACP/MCP and opt-in reviewer-assisted approvals. These are planned capabilities, not current security guarantees.

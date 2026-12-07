@@ -29,3 +29,6 @@
 - JS/Wasm: https://developer.android.com/develop/ui/views/layout/webapps/jsengine ; https://wazero.io/docs/
 - PRoot: https://github.com/termux/proot-distro
 - AVF: https://source.android.com/docs/core/virtualization ; https://android.googlesource.com/platform/packages/modules/Virtualization/+/refs/tags/android-security-15.0.0_r18/java/framework/README.md
+
+## 后续路线图
+统一权限模型、动态授权、独立 reviewer、跨平台强制执行及验收门槛见 [PERMISSION-ROADMAP.md](PERMISSION-ROADMAP.md)。该文档补充本设计的实施顺序与审批约束。
