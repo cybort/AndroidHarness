@@ -30,7 +30,11 @@ Sources (official documentation, checked 2026-12-07):
 
 Design constraint: do not use Copilot CLI as a reference architecture. The user prioritizes low memory/CPU overhead, predictable failure modes and a small tool-sandbox boundary. No enterprise-style policy service, multi-model voting, heavyweight agent orchestration, or always-running approval worker is required. Reuse existing Go registry, event stream, configuration and Android UI. External ACP peers retain their own runtime; only registered local tool invocations and launches under KeelTerm control are in scope. Manual human terminal is separate, not silently mediated as an agent tool.
 
-## 2. Current baseline and gaps
+## 2. Identity, workspace and session model
+
+See [Identity/session architecture](IDENTITY-SESSION.md), accepted 2026-12-07. The three entities remain independent; identity is persistent configuration, not a resident process. Add data model and migration in v0.5.0; add dual GUI navigation and configuration in v0.5.3. Defer advanced memory retrieval and orchestration.
+
+## 2a. Current baseline and gaps
 
 0.4-dev already provides a capability-free WASI runner, SHA-256 module approval, bounded guest linear memory, timeout and output, and separate model/MCP exposure flags. Android native UI retains its existing shell tiers and approval flow; embedded KeelTerm is a separate workspace under the app UID. Native processes, ACP/MCP stdio launches, and PTY do not yet have a unified OS security boundary. Existing permission flags are necessary but not sufficient. Do not represent a PRoot filesystem view, same-UID service, shell denylist, or language-level WASM isolation as a full OS sandbox.
 
@@ -128,10 +132,10 @@ All platforms share request schema, policy evaluator, grants, audit events, revi
 | Milestone | Priority / deliverable | Release gate |
 |---|---|---|
 | v0.4.x | P0 inventory all execution paths, stabilize current four-platform builds, threat model, schema and tests; no new unsafe defaults | existing native and WASI tests, no accidental privilege expansion, documented gaps |
-| v0.5.0 | P0 lightweight deterministic Go policy library, versioned schema, deny precedence, once/session/path grants, expiry/revocation, compact audit | table/property tests; concurrency/single-use; path identity/containment, policy downgrade and replay denied |
+| v0.5.0 | P0 identity/workspace/session model and legacy migration; lightweight deterministic Go policy library, versioned schema, deny precedence, once/session/path grants, expiry/revocation, compact audit | table/property tests; concurrency/single-use; path identity/containment, policy downgrade and replay denied |
 | v0.5.1 | P0 tool registry execution broker, Shell Judge (AST/capability/argument matching), environment scrub and credential handles; local ACP/MCP/skill/PTY tool parity | coverage of controlled tool entrypoints, unknown dialects fail closed, fast-path performance and negative tests |
 | v0.5.2 | P0 file capability broker, network proxy/egress policy, WASI snapshot/diff, platform sandbox probes; Linux native backend first | filesystem link/race/path tests, blocked DNS/redirect/LAN/IPv6 and secret access; child-tree cleanup |
-| v0.5.3 | P1 compact approval UI including Allow this path, permission inspector, cancellation and audit on desktop and Android | UI/device tests, cross-session path scope, expiry and headless deny; actual enforcement visible |
+| v0.5.3 | P1 shared identity/session navigation, workspace defaults and identity configuration; compact approval UI including Allow this path, permission inspector, cancellation and audit on desktop and Android | UI/device tests, cross-session path scope, expiry and headless deny; actual enforcement visible |
 | v0.5.4 | P1 Windows/macOS/Android isolation adapters, isolated WASI service, remote executor interface | real target-device adversarial tests, backend capability matrix; no silent fallback |
 | v0.6.0 | P1 lazy Bionic-style three-axis reviewer, deterministic aggregation, main-model corrective hints and bounded appeal, shadow mode | per-axis evaluation and no scalar confidence, no hard-deny escapes; measured overhead and rollback switch |
 | v0.6.1 | P1 opt-in bounded reviewer approval, ACP v1/v2 and MCP approval parity, TCK / real harness tests | reviewer cannot expand ceilings, protocol cancellation/identity/replay tests, audit and revocation |
