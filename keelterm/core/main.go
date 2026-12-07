@@ -1,0 +1,509 @@
+package main
+
+import (
+	"context"
+	"embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed web/*
+var assets embed.FS
+
+func main() {
+	dir, _ := os.UserConfigDir()
+	if dir == "" {
+		dir = "."
+	}
+	data := flag.String("data", filepath.Join(dir, "keelterm"), "data directory")
+	port := flag.Int("port", 8765, "loopback GUI port")
+	noOpen := flag.Bool("no-open", false, "do not open browser")
+	flag.Parse()
+	mode := "gui"
+	if flag.NArg() > 0 {
+		mode = flag.Arg(0)
+	}
+	d, e := filepath.Abs(*data)
+	if e != nil {
+		fatal(e)
+	}
+	store := "sessions.json"
+	if mode == "acp" {
+		store = "acp-sessions.json"
+	} else if mode == "mcp" {
+		store = "mcp-sessions.json"
+	}
+	a, e := newApp(d, store)
+	if e != nil {
+		fatal(e)
+	}
+	switch mode {
+	case "acp":
+		a.serveACP(os.Stdin, os.Stdout)
+	case "mcp":
+		a.serveMCP(os.Stdin, os.Stdout)
+	case "gui":
+		if e = a.serveGUI(*port, *noOpen); e != nil {
+			fatal(e)
+		}
+	default:
+		fatal(errors.New("mode must be gui, acp or mcp"))
+	}
+}
+func fatal(e error) { fmt.Fprintln(os.Stderr, e); os.Exit(1) }
+func (a *App) mcpConfig() (Config, error) {
+	var c Config
+	b, e := os.ReadFile(filepath.Join(a.dir, "config.json"))
+	if e != nil {
+		return c, e
+	}
+	e = json.Unmarshal(b, &c)
+	if e == nil {
+		e = validateConfig(c)
+	}
+	return c, e
+}
+func (a *App) mcp(ctx context.Context, q RPC) (any, error) {
+	c, e := a.mcpConfig()
+	if e != nil {
+		return nil, e
+	}
+	switch q.Method {
+	case "initialize":
+		version := str(q.Params["protocolVersion"])
+		if version != "2025-03-26" && version != "2025-06-18" && version != "2025-11-25" {
+			version = "2025-11-25"
+		}
+		return Obj{"protocolVersion": version, "capabilities": Obj{"tools": Obj{"listChanged": false}}, "serverInfo": Obj{"name": "keelterm-local", "version": "0.4.0-dev"}}, nil
+	case "ping":
+		return Obj{}, nil
+	case "tools/list":
+		return Obj{"tools": toolDefs(c, "mcp")}, nil
+	case "tools/call":
+		out, e := execTool(ctx, c, str(q.Params["name"]), obj(q.Params["arguments"]), a.dir, "mcp")
+		if e != nil {
+			out += "\nError: " + e.Error()
+		}
+		return Obj{"content": []Obj{{"type": "text", "text": out}}, "isError": e != nil}, nil
+	default:
+		return nil, &RPCError{-32601, "method not found"}
+	}
+}
+func (a *App) serveMCP(r io.Reader, w io.Writer) {
+	wire := &Wire{w: w}
+	var mu sync.Mutex
+	pending := map[string]context.CancelFunc{}
+	var wg sync.WaitGroup
+	scanRequests(r, wire, func(q RPC) {
+		if q.Method == "notifications/cancelled" {
+			id, _ := json.Marshal(q.Params["requestId"])
+			mu.Lock()
+			if cancel := pending[string(id)]; cancel != nil {
+				cancel()
+			}
+			mu.Unlock()
+			return
+		}
+		if len(q.ID) == 0 {
+			return
+		}
+		if q.Method == "initialize" || q.Method == "ping" || q.Method == "tools/list" {
+			v, e := a.mcp(context.Background(), q)
+			wire.reply(q.ID, v, e)
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		id := string(q.ID)
+		mu.Lock()
+		if pending[id] != nil {
+			mu.Unlock()
+			cancel()
+			wire.reply(q.ID, nil, &RPCError{-32600, "duplicate active request id"})
+			return
+		}
+		pending[id] = cancel
+		mu.Unlock()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer cancel()
+			v, e := a.mcp(ctx, q)
+			wire.reply(q.ID, v, e)
+			mu.Lock()
+			delete(pending, id)
+			mu.Unlock()
+		}()
+	})
+	wg.Wait()
+}
+func write(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+func fail(w http.ResponseWriter, e error) { w.WriteHeader(400); write(w, Obj{"error": e.Error()}) }
+func readBody(w http.ResponseWriter, r *http.Request, v any) error {
+	return json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(v)
+}
+func (a *App) serveGUI(port int, noOpen bool) error {
+	return a.serveGUIContext(context.Background(), port, noOpen, nil)
+}
+func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready func(string)) error {
+	ln, e := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if e != nil {
+		return e
+	}
+	host := ln.Addr().String()
+	origin := "http://" + host
+	a.mu.Lock()
+	a.origin = origin
+	a.mu.Unlock()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != host {
+			http.Error(w, "invalid host", 403)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		path := strings.TrimPrefix(r.URL.Path, "/")
+		if path == "" {
+			path = "index.html"
+		}
+		b, e := assets.ReadFile("web/" + path)
+		if e != nil {
+			http.NotFound(w, r)
+			return
+		}
+		switch filepath.Ext(path) {
+		case ".html":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		case ".js":
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		case ".css":
+			w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		}
+		_, _ = w.Write(b)
+	})
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != host || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != origin) || r.Header.Get("Authorization") != "Bearer "+a.token {
+			http.Error(w, "unauthorized", 403)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != "GET" && r.Method != "POST" {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		path := strings.TrimPrefix(r.URL.Path, "/api/")
+		if r.Method == "GET" {
+			switch path {
+			case "terminal/output":
+				a.terminalOutput(w, r)
+			case "events":
+				a.eventsHTTP(w, r)
+			case "state":
+				a.mu.Lock()
+				list := []Obj{}
+				for _, s := range a.sessions {
+					list = append(list, Obj{"id": s.ID, "title": s.Title, "agent": s.Agent, "updated": s.Updated, "busy": s.Busy})
+				}
+				a.mu.Unlock()
+				sort.Slice(list, func(i, j int) bool { return str(list[i]["updated"]) > str(list[j]["updated"]) })
+				c := a.config()
+				write(w, Obj{"sessions": list, "config": c, "skills": skills(c), "tools": toolDefs(c, "gui"), "dataDir": a.dir, "storage": a.db.kind(), "mcpUrl": origin + "/mcp", "permissions": a.permissionList(), "executionBackends": backendStatus()})
+			case "session":
+				s, e := a.get(r.URL.Query().Get("id"))
+				if e != nil {
+					fail(w, e)
+					return
+				}
+				write(w, s)
+			default:
+				http.NotFound(w, r)
+			}
+			return
+		}
+		if path == "tools/import" {
+			var req struct {
+				Tool   Tool   `json:"tool"`
+				Module string `json:"moduleBase64"`
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 12<<20)
+			dec := json.NewDecoder(r.Body)
+			dec.DisallowUnknownFields()
+			if e := dec.Decode(&req); e != nil {
+				fail(w, e)
+				return
+			}
+			b, e := base64.StdEncoding.DecodeString(req.Module)
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			if e = a.importModule(req.Tool, b); e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, Obj{"ok": true})
+			return
+		}
+		var p Obj
+		if e := readBody(w, r, &p); e != nil {
+			fail(w, e)
+			return
+		}
+		id := str(p["id"])
+		switch path {
+		case "mcp/operation":
+			v, e := a.mcpOperation(r.Context(), p)
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, v)
+		case "terminal/start", "terminal/input", "terminal/resize", "terminal/close":
+			v, e := a.terminalAction(path, p)
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, v)
+		case "tools/register":
+			b, _ := json.Marshal(p)
+			var t Tool
+			if e := json.Unmarshal(b, &t); e != nil {
+				fail(w, e)
+				return
+			}
+			if e := a.registerTool(t); e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, Obj{"ok": true})
+		case "tools/access":
+			var req ToolAccess
+			b, _ := json.Marshal(p)
+			if e := json.Unmarshal(b, &req); e != nil {
+				fail(w, e)
+				return
+			}
+			if e := a.setToolAccess(req); e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, Obj{"ok": true})
+		case "config":
+			b, _ := json.Marshal(p)
+			var c Config
+			if e := json.Unmarshal(b, &c); e != nil {
+				fail(w, e)
+				return
+			}
+			if e := a.saveConfig(c); e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, Obj{"ok": true})
+		case "new":
+			names := []string{}
+			for _, v := range arr(p["skills"]) {
+				names = append(names, str(v))
+			}
+			s, e := a.create(str(p["cwd"]), str(p["agent"]), str(p["title"]), names)
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, s)
+		case "prompt":
+			prompt := str(p["prompt"])
+			if strings.TrimSpace(prompt) == "" {
+				fail(w, errors.New("empty prompt"))
+				return
+			}
+			ctx, e := a.begin(id)
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			go func() { defer a.end(id); _ = a.run(ctx, id, prompt) }()
+			write(w, Obj{"ok": true})
+		case "permission":
+			if e := a.answerPermission(id, str(p["optionId"])); e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, Obj{"ok": true})
+		case "cancel":
+			a.cancel(id)
+			write(w, Obj{"ok": true})
+		case "rename":
+			a.mu.Lock()
+			s := a.sessions[id]
+			var e error
+			if s != nil && strings.TrimSpace(str(p["title"])) != "" {
+				s.Title = str(p["title"])
+				e = a.persist()
+			} else {
+				e = errors.New("unknown session or empty title")
+			}
+			a.mu.Unlock()
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, Obj{"ok": true})
+		case "delete":
+			a.mu.Lock()
+			s := a.sessions[id]
+			var e error
+			if s == nil || s.Busy {
+				e = errors.New("unknown or busy session")
+			} else {
+				if peer := a.peers[id]; peer != nil {
+					peer.close()
+					delete(a.peers, id)
+				}
+				a.closeTerminals(id)
+				delete(a.sessions, id)
+				e = a.persist()
+			}
+			a.mu.Unlock()
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, Obj{"ok": true})
+		case "tool":
+			s, e := a.get(id)
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			ctx, e := a.begin(id)
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			go func() {
+				defer a.end(id)
+				name := str(p["name"])
+				c := a.config()
+				backend := toolBackend(c, name)
+				a.emit(id, "tool_start", name, Obj{"arguments": p["arguments"], "backend": backend})
+				out, e := execTool(ctx, c, name, obj(p["arguments"]), s.Cwd, "gui")
+				if e != nil {
+					out += "\nError: " + e.Error()
+				}
+				a.emit(id, "tool_end", out, Obj{"name": name, "error": e != nil, "backend": backend})
+			}()
+			write(w, Obj{"ok": true})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		c, e := a.mcpConfig()
+		if e != nil {
+			http.Error(w, "config error", 500)
+			return
+		}
+		if r.Host != host || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != origin) || c.MCPToken == "" || r.Header.Get("Authorization") != "Bearer "+c.MCPToken {
+			http.Error(w, "unauthorized", 403)
+			return
+		}
+		if r.Method != "POST" {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		var q RPC
+		if e := readBody(w, r, &q); e != nil {
+			fail(w, e)
+			return
+		}
+		if len(q.ID) == 0 {
+			w.WriteHeader(202)
+			return
+		}
+		v, e := a.mcp(r.Context(), q)
+		resp := RPC{Version: "2.0", ID: q.ID, Result: v}
+		if e != nil {
+			resp.Result = nil
+			if re, ok := e.(*RPCError); ok {
+				resp.Error = re
+			} else {
+				resp.Error = &RPCError{-32000, e.Error()}
+			}
+		}
+		write(w, resp)
+	})
+	url := origin + "/#" + a.token
+	if ready == nil {
+		fmt.Fprintln(os.Stderr, "GUI:", url, "\nData:", a.dir)
+	}
+	if !noOpen {
+		go openURL(url)
+	}
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	if ready != nil {
+		ready(origin)
+	}
+	stop := make(chan struct{})
+	cleanup := make(chan struct{})
+	defer close(stop)
+	go func() {
+		defer close(cleanup)
+		select {
+		case <-ctx.Done():
+			_ = srv.Close()
+			a.mu.Lock()
+			for _, cancel := range a.running {
+				cancel()
+			}
+			for _, p := range a.peers {
+				p.close()
+			}
+			for _, t := range a.terminals {
+				_ = t.p.Close()
+			}
+			a.mu.Unlock()
+		case <-stop:
+		}
+	}()
+	e = srv.Serve(ln)
+	if errors.Is(e, http.ErrServerClosed) {
+		if ctx.Err() != nil {
+			<-cleanup
+		}
+		return nil
+	}
+	return e
+}
+func openURL(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "android":
+		cmd = exec.Command("termux-open-url", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	_ = cmd.Start()
+}

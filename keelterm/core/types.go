@@ -1,0 +1,323 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+type Obj = map[string]any
+
+func obj(v any) Obj {
+	x, _ := v.(map[string]any)
+	if x == nil {
+		return Obj{}
+	}
+	return x
+}
+func str(v any) string { x, _ := v.(string); return x }
+func arr(v any) []any  { x, _ := v.([]any); return x }
+func uid() string {
+	b := make([]byte, 16)
+	if _, e := rand.Read(b); e != nil {
+		panic(e)
+	}
+	return hex.EncodeToString(b)
+}
+func clone[T any](v T) T { b, _ := json.Marshal(v); var out T; _ = json.Unmarshal(b, &out); return out }
+func writeJSON(path string, v any) error {
+	b, e := json.MarshalIndent(v, "", "  ")
+	if e != nil {
+		return e
+	}
+	if e = os.MkdirAll(filepath.Dir(path), 0700); e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(filepath.Dir(path), ".tmp-")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	if _, e = f.Write(b); e != nil {
+		f.Close()
+		return e
+	}
+	if e = f.Close(); e != nil {
+		return e
+	}
+	return os.Rename(f.Name(), path)
+}
+
+type Model struct {
+	BaseURL string `json:"baseUrl"`
+	Name    string `json:"name"`
+	KeyEnv  string `json:"keyEnv"`
+}
+type Tool struct {
+	Backend     string       `json:"backend,omitempty"`
+	WASM        *WASMOptions `json:"wasm,omitempty"`
+	Name        string       `json:"name"`
+	Description string       `json:"description"`
+	Command     string       `json:"command"`
+	Args        []string     `json:"args"`
+	Schema      Obj          `json:"inputSchema"`
+	Enabled     bool         `json:"enabled"`
+	Expose      bool         `json:"exposeMcp"`
+	AllowModel  bool         `json:"allowModel"`
+	Timeout     int          `json:"timeoutSeconds"`
+}
+type Agent struct {
+	Name            string   `json:"name"`
+	Command         string   `json:"command"`
+	Args            []string `json:"args"`
+	MCP             bool     `json:"connectLocalMcp"`
+	ProtocolVersion int      `json:"protocolVersion,omitempty"`
+}
+type Config struct {
+	Model      Model       `json:"model"`
+	Tools      []Tool      `json:"tools"`
+	Agents     []Agent     `json:"agents"`
+	SkillDirs  []string    `json:"skillDirs"`
+	MCPServers []MCPConfig `json:"mcpServers"`
+	MCPToken   string      `json:"mcpToken,omitempty"`
+}
+
+func defaults(dir string) Config {
+	return Config{Model: Model{"http://127.0.0.1:1234/v1", "local-model", "KEELTERM_MODEL_KEY"}, Tools: []Tool{}, Agents: []Agent{}, SkillDirs: []string{filepath.Join(dir, "skills")}, MCPServers: []MCPConfig{}, MCPToken: uid()}
+}
+
+type Event struct {
+	Kind string `json:"kind"`
+	Text string `json:"text,omitempty"`
+	Data Obj    `json:"data,omitempty"`
+	At   string `json:"at"`
+}
+type Session struct {
+	ID       string   `json:"id"`
+	Title    string   `json:"title"`
+	Cwd      string   `json:"cwd"`
+	Agent    string   `json:"agent"`
+	MCP      []string `json:"mcp,omitempty"`
+	RemoteID string   `json:"remoteId,omitempty"`
+	Skills   []string `json:"skills"`
+	Events   []Event  `json:"events"`
+	Messages []Obj    `json:"messages"`
+	Updated  string   `json:"updated"`
+	Busy     bool     `json:"busy"`
+}
+type App struct {
+	mu          sync.Mutex
+	dir, store  string
+	cfg         Config
+	sessions    map[string]*Session
+	running     map[string]context.CancelFunc
+	peers       map[string]*Peer
+	listeners   map[string]func(Event)
+	token       string
+	permissions map[string]*Permission
+	changed     chan struct{}
+	revision    uint64
+	db          sessionStore
+	terminals   map[string]*Terminal
+	embedded    bool
+	origin      string
+}
+
+func newApp(dir, store string) (*App, error) {
+	a := &App{dir: dir, store: filepath.Join(dir, store), sessions: map[string]*Session{}, running: map[string]context.CancelFunc{}, peers: map[string]*Peer{}, listeners: map[string]func(Event){}, token: uid(), permissions: map[string]*Permission{}, changed: make(chan struct{}), terminals: map[string]*Terminal{}}
+	b, e := os.ReadFile(filepath.Join(dir, "config.json"))
+	if errors.Is(e, os.ErrNotExist) {
+		a.cfg = defaults(dir)
+		if e = writeJSON(filepath.Join(dir, "config.json"), a.cfg); e != nil {
+			return nil, e
+		}
+	} else if e != nil {
+		return nil, e
+	} else if e = json.Unmarshal(b, &a.cfg); e != nil {
+		return nil, e
+	}
+	if e = validateConfig(a.cfg); e != nil {
+		return nil, e
+	}
+	a.db, e = openSessionStore(a.store)
+	if e != nil {
+		return nil, e
+	}
+	a.sessions, e = a.db.load()
+	if e != nil {
+		return nil, e
+	}
+	for _, s := range a.sessions {
+		s.Busy = false
+	}
+	return a, nil
+}
+func (a *App) config() Config { a.mu.Lock(); defer a.mu.Unlock(); return clone(a.cfg) }
+func (a *App) saveConfig(c Config) error {
+	if e := validateConfig(c); e != nil {
+		return e
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.saveConfigLocked(c)
+}
+
+// Caller holds a.mu; broadcast even when a write fails so the UI remains truthful.
+func (a *App) signal()        { a.revision++; close(a.changed); a.changed = make(chan struct{}) }
+func (a *App) persist() error { a.signal(); return a.db.save(a.sessions) }
+func (a *App) create(cwd, agent, title string, skills []string) (*Session, error) {
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	cwd, e := filepath.Abs(cwd)
+	if e != nil {
+		return nil, e
+	}
+	i, e := os.Stat(cwd)
+	if e != nil || !i.IsDir() {
+		return nil, fmt.Errorf("invalid workspace: %s", cwd)
+	}
+	if agent == "" {
+		agent = "local"
+	}
+	c := a.config()
+	if agent != "local" {
+		found := false
+		for _, p := range c.Agents {
+			if p.Name == agent {
+				found = true
+			}
+		}
+		if !found {
+			return nil, errors.New("unknown agent")
+		}
+	}
+	if title == "" {
+		title = "New session"
+	}
+	s := &Session{ID: uid(), Title: title, Cwd: cwd, Agent: agent, Skills: skills, Events: []Event{}, Messages: []Obj{}, Updated: time.Now().Format(time.RFC3339)}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.sessions[s.ID] = s
+	if e = a.persist(); e != nil {
+		delete(a.sessions, s.ID)
+		return nil, e
+	}
+	return clone(s), nil
+}
+func (a *App) get(id string) (*Session, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := a.sessions[id]
+	if s == nil {
+		return nil, errors.New("unknown session")
+	}
+	return clone(s), nil
+}
+func (a *App) emit(id, kind, text string, data Obj) {
+	a.mu.Lock()
+	s := a.sessions[id]
+	if s == nil {
+		a.mu.Unlock()
+		return
+	}
+	ev := Event{kind, text, data, time.Now().Format(time.RFC3339Nano)}
+	s.Events = append(s.Events, ev)
+	s.Updated = ev.At
+	e := a.persist()
+	cb := a.listeners[id]
+	a.mu.Unlock()
+	if e != nil {
+		fmt.Fprintln(os.Stderr, "persist:", e)
+	}
+	if cb != nil {
+		cb(ev)
+	}
+}
+func (a *App) addMessages(id string, m ...Obj) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if s := a.sessions[id]; s != nil {
+		s.Messages = append(s.Messages, m...)
+		if e := a.persist(); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+		}
+	}
+}
+func (a *App) begin(id string) (context.Context, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := a.sessions[id]
+	if s == nil {
+		return nil, errors.New("unknown session")
+	}
+	if s.Busy {
+		return nil, errors.New("session busy")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.running[id] = cancel
+	s.Busy = true
+	a.signal()
+	return ctx, nil
+}
+func (a *App) end(id string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if f := a.running[id]; f != nil {
+		f()
+	}
+	delete(a.running, id)
+	if s := a.sessions[id]; s != nil {
+		s.Busy = false
+	}
+	if e := a.persist(); e != nil {
+		fmt.Fprintln(os.Stderr, e)
+	}
+}
+func (a *App) cancel(id string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if f := a.running[id]; f != nil {
+		f()
+	}
+	for _, p := range a.permissions {
+		if p.Session == id {
+			select {
+			case p.answer <- "":
+			default:
+			}
+		}
+	}
+}
+func (a *App) run(ctx context.Context, id, prompt string) error {
+	s, e := a.get(id)
+	if e != nil {
+		return e
+	}
+	a.emit(id, "user", prompt, nil)
+	if s.Agent == "local" {
+		e = a.local(ctx, s, prompt)
+	} else {
+		e = a.remote(ctx, s, prompt)
+	}
+	if e != nil {
+		a.emit(id, "error", e.Error(), nil)
+	}
+	return e
+}
+
+func (a *App) setInbound(id string, names []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if s := a.sessions[id]; s != nil {
+		s.MCP = names
+		_ = a.persist()
+	}
+}
