@@ -1,0 +1,71 @@
+name: KeelTerm wazero validation
+on:
+  push:
+    branches: ['keelterm/**']
+  pull_request:
+    branches: [main]
+    paths: ['keelterm/**', 'app/**', '.github/workflows/keelterm-wazero.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wasi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: keelterm/wasm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - name: Fetch pinned modules
+        run: go mod download
+      - name: Build real WASI guest
+        run: GOOS=wasip1 GOARCH=wasm go build -trimpath -o "${RUNNER_TEMP}/keel-guest.wasm" ./testdata/guest
+      - name: Tests and race detector
+        run: KEEL_WASI_FIXTURE="${RUNNER_TEMP}/keel-guest.wasm" go test -mod=mod -race -v ./...
+      - name: Static checks
+        run: go vet -mod=mod ./...
+  android:
+    needs: wasi
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Install Android SDK and pinned NDK
+        run: sdkmanager --install 'platforms;android-37' 'ndk;27.2.12479018'
+      - name: Install Vulkan shader compiler
+        run: sudo apt-get update && sudo apt-get install -y glslc
+      - name: JVM unit tests and APK
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug -PkeelWazero=true --no-daemon --stacktrace
+      - name: Verify native libraries in APK
+        run: |
+          python3 - <<'PY'
+          import glob,zipfile
+          apks=glob.glob('app/build/outputs/apk/debug/*.apk')
+          assert apks, 'APK missing'
+          for abi in ('arm64-v8a','x86_64'):
+              expected={f'lib/{abi}/libkeel_wazero.so',f'lib/{abi}/libkeel_wazero_jni.so'}
+              assert any(expected.issubset(zipfile.ZipFile(a).namelist()) for a in apks),expected
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: keelterm-wazero-debug
+          path: app/build/outputs/apk/debug/*.apk
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: keelterm-wazero-unit-tests
+          path: app/build/reports/tests/testDebugUnitTest
