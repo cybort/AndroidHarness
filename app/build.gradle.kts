@@ -45,7 +45,15 @@ if (enableKeelWazero) {
     require(hasNdk) { "Wazero requires the pinned NDK" }
 }
 
+val enableKeelCore = providers.gradleProperty("keelCore").map { it == "true" }.getOrElse(false)
+val keelCoreDir = rootProject.file("keelterm/core")
+if (enableKeelCore) {
+    require(hasNdk && distributionChannel == "github") { "Embedded KeelTerm requires the pinned NDK and github distribution" }
+    require(keelCoreDir.resolve("bridge.go").isFile) { "KeelTerm core source is missing; import the desktop/core source bundle into keelterm/core" }
+}
+
 android {
+    if (enableKeelCore) sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/keelCore/jniLibs"))
     if (enableKeelWazero) sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/keelWazero/jniLibs"))
     if (distributionChannel == "play") dynamicFeatures += setOf(":local_gpu")
     sourceSets.getByName("main").java.srcDir("src/${distributionChannel}Delivery/java")
@@ -345,4 +353,17 @@ if (enableKeelWazero) {
     }
     tasks.named("preBuild").configure { dependsOn(buildKeelWazero) }
     tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach { dependsOn(buildKeelWazero) }
+}
+
+if (enableKeelCore) {
+    val buildKeelCore by tasks.registering(Exec::class) {
+        val sdk = System.getenv("ANDROID_HOME") ?: error("Set ANDROID_HOME")
+        environment("ANDROID_NDK_HOME", file("$sdk/ndk/$pinnedNdk").absolutePath)
+        environment("KEEL_ANDROID_OUT", layout.buildDirectory.dir("generated/keelCore/jniLibs").get().asFile.absolutePath)
+        environment("KEEL_WAZERO", "1")
+        commandLine("bash", keelCoreDir.resolve("android-bridge/build-android.sh").absolutePath)
+        inputs.dir(keelCoreDir)
+        outputs.dir(layout.buildDirectory.dir("generated/keelCore/jniLibs"))
+    }
+    tasks.named("preBuild").configure { dependsOn(buildKeelCore) }
 }

@@ -41,6 +41,11 @@ class HarnessApp : Application() {
     @OptIn(ExperimentalFoundationApi::class)
     override fun onCreate() {
         super.onCreate()
+        // The embedded Go core uses a private second process. Do not initialize
+        // AndroidHarness databases, providers, reminders or device-access services there.
+        val processName = if (android.os.Build.VERSION.SDK_INT >= 28) Application.getProcessName()
+            else runCatching { java.io.File("/proc/self/cmdline").readText().substringBefore('\u0000') }.getOrDefault("")
+        if (processName == packageName + ":keelcore") return
         // Paused LazyColumn prefetch crashes in LayoutNode.onChildRemoved when chat items change.
         ComposeFoundationFlags.isPausableCompositionInPrefetchEnabled = false
         WebView.enableSlowWholeDocumentDraw()

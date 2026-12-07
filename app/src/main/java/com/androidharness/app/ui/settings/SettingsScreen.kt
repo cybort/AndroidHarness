@@ -589,6 +589,7 @@ private fun SettingsScreenContent(
                         SettingsPage.ENVIRONMENT -> {
                             TerminalSection(container, envState, shizukuState, serviceState)
                             com.androidharness.app.keelterm.WazeroSettings()
+                            com.androidharness.app.keelterm.KeelCoreSettings()
                         }
                         SettingsPage.TROUBLESHOOTING -> TroubleshootingSection(container, ::openPage)
                         SettingsPage.PROVIDER_DEBUG -> ProviderDebugSection(container)
