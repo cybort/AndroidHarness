@@ -88,13 +88,16 @@ func (a *App) mcp(ctx context.Context, q RPC) (any, error) {
 		if version != "2025-03-26" && version != "2025-06-18" && version != "2025-11-25" {
 			version = "2025-11-25"
 		}
-		return Obj{"protocolVersion": version, "capabilities": Obj{"tools": Obj{"listChanged": false}}, "serverInfo": Obj{"name": "keelterm-local", "version": "0.4.0-dev"}}, nil
+		return Obj{"protocolVersion": version, "capabilities": Obj{"tools": Obj{"listChanged": false}}, "serverInfo": Obj{"name": "keelterm-local", "version": "0.5.3-preview"}}, nil
 	case "ping":
 		return Obj{}, nil
 	case "tools/list":
 		return Obj{"tools": toolDefs(c, "mcp")}, nil
 	case "tools/call":
-		out, e := execTool(ctx, c, str(q.Params["name"]), obj(q.Params["arguments"]), a.dir, "mcp")
+		name := str(q.Params["name"])
+		args := obj(q.Params["arguments"])
+		out, e := execTool(ctx, c, name, args, a.dir, "mcp")
+		a.auditCall("", name, "mcp", toolBackend(c, name), args, c, e)
 		if e != nil {
 			out += "\nError: " + e.Error()
 		}
@@ -219,12 +222,17 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 				a.mu.Lock()
 				list := []Obj{}
 				for _, s := range a.sessions {
-					list = append(list, Obj{"id": s.ID, "title": s.Title, "agent": s.Agent, "updated": s.Updated, "busy": s.Busy})
+					ws, identity := workspaceIdentity(s)
+					name := identity
+					if s.Profile != nil {
+						name = s.Profile.Identity.Name
+					}
+					list = append(list, Obj{"id": s.ID, "title": s.Title, "agent": s.Agent, "identityId": identity, "identityName": name, "workspaceId": ws, "updated": s.Updated, "busy": s.Busy})
 				}
 				a.mu.Unlock()
 				sort.Slice(list, func(i, j int) bool { return str(list[i]["updated"]) > str(list[j]["updated"]) })
 				c := a.config()
-				write(w, Obj{"sessions": list, "config": c, "skills": skills(c), "tools": toolDefs(c, "gui"), "dataDir": a.dir, "storage": a.db.kind(), "mcpUrl": origin + "/mcp", "permissions": a.permissionList(), "executionBackends": backendStatus()})
+				write(w, Obj{"sessions": list, "config": c, "skills": skills(c), "tools": append(toolDefs(c, "gui"), extraToolDefs(c)...), "dataDir": a.dir, "storage": a.db.kind(), "mcpUrl": origin + "/mcp", "permissions": a.permissionList(), "grants": a.grantList(), "sandboxAudit": a.auditList(), "executionBackends": backendStatus()})
 			case "session":
 				s, e := a.get(r.URL.Query().Get("id"))
 				if e != nil {
@@ -323,7 +331,7 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 			for _, v := range arr(p["skills"]) {
 				names = append(names, str(v))
 			}
-			s, e := a.create(str(p["cwd"]), str(p["agent"]), str(p["title"]), names)
+			s, e := a.createProfile(str(p["cwd"]), str(p["agent"]), str(p["title"]), names, str(p["identityId"]), str(p["workspaceId"]), str(p["instructions"]))
 			if e != nil {
 				fail(w, e)
 				return
@@ -342,6 +350,26 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 			}
 			go func() { defer a.end(id); _ = a.run(ctx, id, prompt) }()
 			write(w, Obj{"ok": true})
+		case "grants/revoke":
+			if e := a.revokeGrant(id); e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, Obj{"ok": true})
+		case "session/takeover":
+			s, e := a.takeoverSession(id, str(p["identityId"]))
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, s)
+		case "session/fork":
+			s, e := a.forkSession(id, str(p["identityId"]))
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, s)
 		case "permission":
 			if e := a.answerPermission(id, str(p["optionId"])); e != nil {
 				fail(w, e)
@@ -405,10 +433,29 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 				c := a.config()
 				backend := toolBackend(c, name)
 				a.emit(id, "tool_start", name, Obj{"arguments": p["arguments"], "backend": backend})
-				out, e := execTool(ctx, c, name, obj(p["arguments"]), s.Cwd, "gui")
+				var out string
+				var e error
+				if !sessionToolAllowed(c, s, name) {
+					e = policyError("POLICY_DENIED", "identity or workspace does not permit this tool")
+				} else if isSandboxBuiltin(name) {
+					out, e = a.invokeSandbox(ctx, s, c, name, obj(p["arguments"]), "gui")
+				} else {
+					var callCtx context.Context
+					callCtx, e = a.prepareSnapshot(ctx, s, c, name, "gui")
+					if e == nil {
+						if ctx.Err() != nil {
+							e = ctx.Err()
+						} else if policyDigest(a.config()) != policyDigest(c) {
+							e = policyError("POLICY_DENIED", "tool policy changed")
+						} else {
+							out, e = execTool(callCtx, c, name, obj(p["arguments"]), s.Cwd, "gui")
+						}
+					}
+				}
 				if e != nil {
 					out += "\nError: " + e.Error()
 				}
+				a.auditCall(id, name, "gui", backend, obj(p["arguments"]), c, e)
 				a.emit(id, "tool_end", out, Obj{"name": name, "error": e != nil, "backend": backend})
 			}()
 			write(w, Obj{"ok": true})

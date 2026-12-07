@@ -19,10 +19,13 @@ var nameRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 var placeholder = regexp.MustCompile(`\{\{([A-Za-z0-9_-]+)\}\}`)
 
 func validateConfig(c Config) error {
+	if e := validateProfiles(c); e != nil {
+		return e
+	}
 	if e := validateMCP(c); e != nil {
 		return e
 	}
-	seen := map[string]bool{"platform_info": true}
+	seen := map[string]bool{"platform_info": true, "workspace_read": true, "workspace_create": true, "sandbox_https_get": true}
 	for _, t := range c.Tools {
 		if !nameRE.MatchString(t.Name) || seen[t.Name] || str(t.Schema["type"]) != "object" {
 			return fmt.Errorf("invalid or duplicate tool %q", t.Name)
@@ -122,6 +125,9 @@ func cleanEnv() []string {
 	return out
 }
 func execTool(ctx context.Context, c Config, name string, args Obj, cwd, channel string) (string, error) {
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	if name == "platform_info" {
 		if len(args) != 0 {
 			return "", errors.New("unexpected arguments")
@@ -158,19 +164,25 @@ func execTool(ctx context.Context, c Config, name string, args Obj, cwd, channel
 		}
 		argv = append(argv, y)
 	}
+	if e := policyAllow(c, *t, channel); e != nil {
+		return "", e
+	}
 	return executeRegistered(ctx, *t, argv, args, cwd)
 }
 func toolDefs(c Config, channel string) []Obj {
 	out := []Obj{{"name": "platform_info", "description": "Get operating system and CPU architecture", "inputSchema": Obj{"type": "object", "properties": Obj{}, "additionalProperties": false}}}
 	for _, t := range c.Tools {
+		if channel == "mcp" && t.WASM != nil && len(t.WASM.InputPaths) > 0 {
+			continue
+		}
 		if t.Enabled && ((channel == "mcp" && t.Expose) || (channel == "model" && t.AllowModel) || channel == "gui") {
-			if t.backend() == "wazero" && !wasmAvailable() && channel != "gui" {
+			if (t.backend() == "wazero" && !wasmAvailable() || t.backend() == "native" && !c.Sandbox.TrustedNative || t.backend() == "linux-bwrap" && !linuxSandboxAvailable()) && channel != "gui" {
 				continue
 			}
 			d := Obj{"name": t.Name, "description": t.Description, "inputSchema": t.Schema}
 			if channel == "gui" {
 				d["backend"] = t.backend()
-				d["available"] = t.backend() != "wazero" || wasmAvailable()
+				d["available"] = (t.backend() != "wazero" || wasmAvailable()) && (t.backend() != "native" || c.Sandbox.TrustedNative) && (t.backend() != "linux-bwrap" || linuxSandboxAvailable())
 			}
 			out = append(out, d)
 		}

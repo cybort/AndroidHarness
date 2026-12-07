@@ -115,6 +115,7 @@ func TestMCPEndToEndHTTP(t *testing.T) {
 	}))
 	defer h.Close()
 	c := a.config()
+	c.Sandbox.AllowRemoteMCP = true
 	c.MCPServers = []MCPConfig{{Name: "test", Transport: "http", URL: h.URL, Enabled: true, AllowModel: true, AllowACP: true, Tools: []string{"allowed"}}}
 	if e := a.saveConfig(c); e != nil {
 		t.Fatal(e)
@@ -305,6 +306,7 @@ func TestACP2Client(t *testing.T) {
 	a := appTest(t)
 	cwd, _ := os.Getwd()
 	c := a.config()
+	c.Sandbox.TrustedPeers = true
 	c.Agents = []Agent{{Name: "v2", Command: "python3", Args: []string{filepath.Join(cwd, "examples", "mock-acp2.py")}, ProtocolVersion: 2}}
 	_ = a.saveConfig(c)
 	s, _ := a.create(a.dir, "v2", "x", nil)

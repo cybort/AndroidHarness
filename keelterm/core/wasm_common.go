@@ -20,14 +20,26 @@ var errWASMUnavailable = errors.New("SANDBOX_UNAVAILABLE: build with -modfile=wa
 var wasmSlots = make(chan struct{}, 2)
 
 type WASMOptions struct {
-	Module   string `json:"module"`
-	SHA256   string `json:"sha256"`
-	MemoryMB int    `json:"memoryMB,omitempty"`
+	InputPaths []string `json:"inputPaths,omitempty"`
+	Module     string   `json:"module"`
+	SHA256     string   `json:"sha256"`
+	MemoryMB   int      `json:"memoryMB,omitempty"`
 }
 
 func validateWASM(w *WASMOptions) error {
 	if w == nil {
 		return errors.New("missing wasm configuration")
+	}
+	if len(w.InputPaths) > 16 {
+		return errors.New("too many WASI snapshot inputs")
+	}
+	seen := map[string]bool{}
+	for _, p := range w.InputPaths {
+		v, e := canonicalRelative(p)
+		if e != nil || v != p || seen[p] {
+			return errors.New("invalid or duplicate WASI snapshot path")
+		}
+		seen[p] = true
 	}
 	if !filepath.IsAbs(w.Module) || strings.ContainsRune(w.Module, 0) || strings.Contains(w.Module, "{{") || !strings.EqualFold(filepath.Ext(w.Module), ".wasm") {
 		return errors.New("wasm module must be a fixed absolute .wasm path")
@@ -111,6 +123,9 @@ func wasmInput(argv []string, args Obj) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 func executeWASM(ctx context.Context, t Tool, argv []string, args Obj) (string, error) {
+	if len(t.WASM.InputPaths) > 0 && !snapshotMatches(ctx, t.WASM.InputPaths) {
+		return "", policyError("POLICY_DENIED", "WASI snapshot requires explicit session-scoped input approval")
+	}
 	if !wasmAvailable() {
 		return "", errWASMUnavailable
 	}

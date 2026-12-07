@@ -61,6 +61,7 @@ type Model struct {
 	KeyEnv  string `json:"keyEnv"`
 }
 type Tool struct {
+	ShellAllow  [][]string   `json:"shellAllow,omitempty"`
 	Backend     string       `json:"backend,omitempty"`
 	WASM        *WASMOptions `json:"wasm,omitempty"`
 	Name        string       `json:"name"`
@@ -81,12 +82,16 @@ type Agent struct {
 	ProtocolVersion int      `json:"protocolVersion,omitempty"`
 }
 type Config struct {
-	Model      Model       `json:"model"`
-	Tools      []Tool      `json:"tools"`
-	Agents     []Agent     `json:"agents"`
-	SkillDirs  []string    `json:"skillDirs"`
-	MCPServers []MCPConfig `json:"mcpServers"`
-	MCPToken   string      `json:"mcpToken,omitempty"`
+	PolicyRevision uint64        `json:"policyRevision,omitempty"`
+	Identities     []Identity    `json:"identities,omitempty"`
+	Workspaces     []Workspace   `json:"workspaces,omitempty"`
+	Sandbox        SandboxPolicy `json:"sandbox"`
+	Model          Model         `json:"model"`
+	Tools          []Tool        `json:"tools"`
+	Agents         []Agent       `json:"agents"`
+	SkillDirs      []string      `json:"skillDirs"`
+	MCPServers     []MCPConfig   `json:"mcpServers"`
+	MCPToken       string        `json:"mcpToken,omitempty"`
 }
 
 func defaults(dir string) Config {
@@ -100,19 +105,23 @@ type Event struct {
 	At   string `json:"at"`
 }
 type Session struct {
-	ID       string   `json:"id"`
-	Title    string   `json:"title"`
-	Cwd      string   `json:"cwd"`
-	Agent    string   `json:"agent"`
-	MCP      []string `json:"mcp,omitempty"`
-	RemoteID string   `json:"remoteId,omitempty"`
-	Skills   []string `json:"skills"`
-	Events   []Event  `json:"events"`
-	Messages []Obj    `json:"messages"`
-	Updated  string   `json:"updated"`
-	Busy     bool     `json:"busy"`
+	Profile         *SessionProfile `json:"profile,omitempty"`
+	ParentSessionID string          `json:"parentSessionId,omitempty"`
+	ID              string          `json:"id"`
+	Title           string          `json:"title"`
+	Cwd             string          `json:"cwd"`
+	Agent           string          `json:"agent"`
+	MCP             []string        `json:"mcp,omitempty"`
+	RemoteID        string          `json:"remoteId,omitempty"`
+	Skills          []string        `json:"skills"`
+	Events          []Event         `json:"events"`
+	Messages        []Obj           `json:"messages"`
+	Updated         string          `json:"updated"`
+	Busy            bool            `json:"busy"`
 }
 type App struct {
+	audit       []SandboxAudit
+	grants      map[string]PathGrant
 	mu          sync.Mutex
 	dir, store  string
 	cfg         Config
@@ -131,7 +140,7 @@ type App struct {
 }
 
 func newApp(dir, store string) (*App, error) {
-	a := &App{dir: dir, store: filepath.Join(dir, store), sessions: map[string]*Session{}, running: map[string]context.CancelFunc{}, peers: map[string]*Peer{}, listeners: map[string]func(Event){}, token: uid(), permissions: map[string]*Permission{}, changed: make(chan struct{}), terminals: map[string]*Terminal{}}
+	a := &App{grants: map[string]PathGrant{}, dir: dir, store: filepath.Join(dir, store), sessions: map[string]*Session{}, running: map[string]context.CancelFunc{}, peers: map[string]*Peer{}, listeners: map[string]func(Event){}, token: uid(), permissions: map[string]*Permission{}, changed: make(chan struct{}), terminals: map[string]*Terminal{}}
 	b, e := os.ReadFile(filepath.Join(dir, "config.json"))
 	if errors.Is(e, os.ErrNotExist) {
 		a.cfg = defaults(dir)
@@ -157,6 +166,12 @@ func newApp(dir, store string) (*App, error) {
 	for _, s := range a.sessions {
 		s.Busy = false
 	}
+	if e = a.loadGrants(); e != nil {
+		return nil, e
+	}
+	if e = a.loadAudit(); e != nil {
+		return nil, e
+	}
 	return a, nil
 }
 func (a *App) config() Config { a.mu.Lock(); defer a.mu.Unlock(); return clone(a.cfg) }
@@ -173,10 +188,21 @@ func (a *App) saveConfig(c Config) error {
 func (a *App) signal()        { a.revision++; close(a.changed); a.changed = make(chan struct{}) }
 func (a *App) persist() error { a.signal(); return a.db.save(a.sessions) }
 func (a *App) create(cwd, agent, title string, skills []string) (*Session, error) {
+	return a.createProfile(cwd, agent, title, skills, "", "", "")
+}
+func (a *App) createProfile(cwd, agent, title string, skills []string, identity, workspace, instructions string) (*Session, error) {
+	profile, root, harness, e := resolveSessionProfile(a.config(), identity, workspace, cwd, agent, instructions)
+	if e != nil {
+		return nil, e
+	}
+	cwd = root
+	agent = harness
+	profile.ExtraSkills = clone(skills)
+	skills = mergedSkills(profile.Identity.Skills, skills)
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	cwd, e := filepath.Abs(cwd)
+	cwd, e = filepath.Abs(cwd)
 	if e != nil {
 		return nil, e
 	}
@@ -202,7 +228,7 @@ func (a *App) create(cwd, agent, title string, skills []string) (*Session, error
 	if title == "" {
 		title = "New session"
 	}
-	s := &Session{ID: uid(), Title: title, Cwd: cwd, Agent: agent, Skills: skills, Events: []Event{}, Messages: []Obj{}, Updated: time.Now().Format(time.RFC3339)}
+	s := &Session{Profile: profile, ID: uid(), Title: title, Cwd: cwd, Agent: agent, Skills: skills, Events: []Event{}, Messages: []Obj{}, Updated: time.Now().Format(time.RFC3339)}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.sessions[s.ID] = s

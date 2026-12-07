@@ -25,6 +25,7 @@ func appTest(t *testing.T) *App {
 func TestToolsAndMCP(t *testing.T) {
 	a := appTest(t)
 	c := a.config()
+	c.Sandbox.TrustedNative = true
 	c.Tools = []Tool{{Name: "test_echo", Command: "echo", Args: []string{"{{value}}"}, Schema: Obj{"type": "object", "properties": Obj{"value": Obj{"type": "string"}}, "required": []any{"value"}}, Enabled: true, AllowModel: false, Expose: false}}
 	if e := a.saveConfig(c); e != nil {
 		t.Fatal(e)
@@ -164,6 +165,7 @@ func TestACPClientSubprocess(t *testing.T) {
 		t.Fatal(e)
 	}
 	c := a.config()
+	c.Sandbox.TrustedPeers = true
 	c.Agents = []Agent{{Name: "fixture", Command: "python3", Args: []string{p}}}
 	if e = a.saveConfig(c); e != nil {
 		t.Fatal(e)

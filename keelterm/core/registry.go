@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 )
 
@@ -71,10 +72,46 @@ func (a *App) setToolAccess(r ToolAccess) error {
 	return fmt.Errorf("unknown tool %q", r.Name)
 }
 func (a *App) saveConfigLocked(c Config) error {
+	for i := range c.Identities {
+		for _, old := range a.cfg.Identities {
+			if c.Identities[i].ID == old.ID {
+				next := clone(c.Identities[i])
+				next.Revision = old.Revision
+				if !reflect.DeepEqual(next, old) {
+					c.Identities[i].Revision = old.Revision + 1
+				} else {
+					c.Identities[i].Revision = old.Revision
+				}
+			}
+		}
+	}
+	c.PolicyRevision = a.cfg.PolicyRevision
+	if !reflect.DeepEqual(c, a.cfg) {
+		if c.PolicyRevision == ^uint64(0) {
+			return errors.New("policy revision exhausted")
+		}
+		c.PolicyRevision++
+	}
 	if e := writeJSON(filepath.Join(a.dir, "config.json"), c); e != nil {
 		return e
 	}
+	changed := c.PolicyRevision != a.cfg.PolicyRevision
 	a.cfg = c
+	if changed {
+		for _, cancel := range a.running {
+			cancel()
+		}
+		for _, p := range a.peers {
+			p.close()
+		}
+		a.peers = map[string]*Peer{}
+		for _, p := range a.permissions {
+			select {
+			case p.answer <- "":
+			default:
+			}
+		}
+	}
 	a.signal()
 	return nil
 }

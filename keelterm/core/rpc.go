@@ -133,6 +133,7 @@ type Peer struct {
 func startPeer(agent Agent, cwd string, update func(Obj), permission func(Obj) Obj) (*Peer, error) {
 	cmd := exec.Command(agent.Command, agent.Args...)
 	cmd.Dir = cwd
+	cmd.Env = cleanEnv()
 	cmd.Stderr = os.Stderr
 	in, e := cmd.StdinPipe()
 	if e != nil {
@@ -213,6 +214,13 @@ func (p *Peer) call(ctx context.Context, m string, params Obj) (Obj, error) {
 func (p *Peer) close() { _ = p.cmd.Process.Kill() }
 func (a *App) remote(ctx context.Context, s *Session, prompt string) error {
 	c := a.config()
+	restrictions, valid := identityRestrictions(c, s)
+	if !valid || restrictions != nil {
+		return policyError("SANDBOX_UNAVAILABLE", "external ACP cannot enforce the selected identity tool restrictions")
+	}
+	if !c.Sandbox.TrustedPeers {
+		return policyError("SANDBOX_UNAVAILABLE", "external ACP peer is a trusted host process; enable trusted peers explicitly")
+	}
 	var agent Agent
 	for _, x := range c.Agents {
 		if x.Name == s.Agent {
@@ -264,7 +272,7 @@ func (a *App) remote(ctx context.Context, s *Session, prompt string) error {
 		if version != 2 {
 			version = 1
 		}
-		info := Obj{"name": "keelterm", "version": "0.3.0-dev"}
+		info := Obj{"name": "keelterm", "version": "0.5.3-preview"}
 		paramsInit := Obj{"protocolVersion": version, "clientCapabilities": Obj{}, "clientInfo": info}
 		if version == 2 {
 			paramsInit = Obj{"protocolVersion": 2, "capabilities": Obj{}, "info": info}
@@ -405,7 +413,7 @@ func (a *App) serveACP(r io.Reader, w io.Writer) {
 				return
 			}
 			initialized = true
-			wire.reply(q.ID, Obj{"protocolVersion": 1, "agentCapabilities": Obj{"loadSession": true, "promptCapabilities": Obj{}, "mcpCapabilities": Obj{"http": true}}, "agentInfo": Obj{"name": "keelterm", "version": "0.3.0-dev"}, "authMethods": []Obj{}}, nil)
+			wire.reply(q.ID, Obj{"protocolVersion": 1, "agentCapabilities": Obj{"loadSession": true, "promptCapabilities": Obj{}, "mcpCapabilities": Obj{"http": true}}, "agentInfo": Obj{"name": "keelterm", "version": "0.5.3-preview"}, "authMethods": []Obj{}}, nil)
 		case "session/new":
 			if !filepath.IsAbs(str(p["cwd"])) {
 				wire.reply(q.ID, nil, &RPCError{-32602, "absolute cwd required"})

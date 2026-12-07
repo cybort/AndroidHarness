@@ -10,6 +10,7 @@ import (
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 	"github.com/tetratelabs/wazero/sys"
 	"io"
+	"testing/fstest"
 )
 
 func wasmAvailable() bool { return true }
@@ -33,6 +34,13 @@ func runWASM(ctx context.Context, b []byte, pages uint32, argv []string, stdin [
 		return errors.New("WASI command requires _start() -> ()")
 	}
 	mc := wazero.NewModuleConfig().WithName("guest").WithArgs(argv...).WithStdin(bytes.NewReader(stdin)).WithStdout(stdout).WithStderr(stderr).WithStartFunctions()
+	if snap := snapshotFromContext(ctx); len(snap) > 0 {
+		files := fstest.MapFS{}
+		for name, data := range snap {
+			files[name] = &fstest.MapFile{Data: data, Mode: 0400}
+		}
+		mc = mc.WithFS(files)
+	}
 	mod, err := r.InstantiateModule(ctx, compiled, mc)
 	if err != nil {
 		return err

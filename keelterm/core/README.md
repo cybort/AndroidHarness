@@ -1,8 +1,16 @@
-# KeelTerm 0.4-dev · 跨平台 GUI / WASI / AndroidHarness
+# KeelTerm 0.5.3-preview · 跨平台 GUI / Identity / 工具沙箱 / AndroidHarness
 
 **开发预览，不是正式协议认证版本。** 在 v0.1 原始源码基础上实现 Go 核心、内嵌 Web GUI、ACP 双向协议和 MCP 工具网关的增量升级。原 v0.1 README 保存在 `docs/README-v01.md`。Android 原生方案见 `docs/ANDROID-INTEGRATION.md`。
 
-## 0.4-dev 新增功能
+## 0.5.3-preview 新增功能与权限说明
+- Identity × Workspace × Session：身份及工作区配置、工作区默认身份、会话固定提示词快照，空闲本地会话派生与显式接管、两种导航视图。旧会话可读。外部 ACP 身份配置不保证映射；高级记忆、任意 Checkpoint 和 Consult 尚未实现。
+- **全局原生执行选项**：设置 → 权限 / 沙箱 → 允许原有原生执行器。默认关闭；`sandbox.trustedNative=true` 后恢复已注册 native 工具原有 argv/Shell 语义及最小环境变量继承。模型/MCP 的独立工具权限仍有效。`shellAllow` 可选限制 native Shell；Linux 隔离 Shell 必须经过 AST Judge。原生执行没有宿主文件/网络隔离，不得声称路径授权能约束它。WASI 和 linux-bwrap 不会自动退回 native；受信 ACP/MCP stdio 另设 `trustedPeers`，MCP HTTP 另设 `allowRemoteMcp`。用户手动 PTY 和 AndroidHarness 原有原生聊天执行器保留，不是 Go 工具沙箱管理的对象。
+- Go 工具库：Linux openat2 文件代理（读取及新建，不覆盖、不删除）、单次/会话/精确路径/显式父目录递归授权；路径授权默认七天，按 workspace、identity、operation、origin、root inode、policy revision 绑定，撤销及有限审计。路径对象按调用时重新解析，尚未实现长期目标文件 inode pinning 或跨平台原生文件代理。仅受控工具，不等同于 OS 沙箱。
+- HTTPS GET 代理：精确域名白名单、公网地址检查、DNS pin、无跳转/代理/查询字符串/凭据，单次人工批准，64 KiB 输出。不是任意 native 网络代理。WASI 可按已批准文件构造只读内存快照，暂不支持写回。
+- POSIX Shell Judge：mvdan/sh v3.12.0，精确字面 argv 规则、拒绝未知/动态 Shell 语法，不是完整能力提取器。Linux bubblewrap 实验性后端只挂载系统工具链、临时目录，无宿主工作区/网络，执行失败即拒绝。Linux 其他安全增强、Windows/macOS/Android native OS 隔离、资源/进程树控制仍待完善。未实测的后端不标为完成。
+- GUI 审批队列、路径授权/撤销、状态/审计。三维 Reviewer 仍在 v0.6 路线图，当前仅确定性错误及纠错提示。Android 嵌入共享 GUI 提供相同选项；原 AndroidHarness 原生工具不共享 Go 权限库（待适配）。
+
+## 0.4-dev 功能（保留）
 - 桌面 Web GUI 增加 WASI 模块导入、SHA-256 验证、独立启用/模型/MCP 权限，工具按后端展示。导入默认禁用，无自动提权。
 - wazero 1.12.0 Interpreter，WASI Preview 1；每次执行新 Runtime，默认不挂载文件系统、不传宿主环境、无网络或宿主命令接口。64 MiB 线性内存、30 秒超时、2 并发、8 MiB 模块、64 KiB 输入、stdout/stderr 各 128 KiB。不是 OS 沙箱或整个进程内存上限。旧 native 工具、PTY、ACP 子进程、MCP stdio 继续作为受信执行方式。
 - 桌面、Termux 和 Android APK 的嵌入核心使用同一份源代码。AndroidHarness 原生 WASI 工具入口与嵌入 KeelTerm 独立工作区是两个入口，原有聊天不会迁移或双写。Go core 位于 :keelcore 私有进程，独立数据库；该进程仍是应用 UID，并非 isolatedProcess。原生 UI 未完全替换为 KeelTerm 数据层。
@@ -53,7 +61,7 @@
 MCP HTTP 改为 `transport:"http"`, `url:"https://.../mcp"`, `keyEnv:"MY_MCP_TOKEN"`。工具别名 `mcp_fixture_echo`。`allowModel` 自动进入本地模型工具列表；`allowAcp` 允许外部 ACP Agent 客户端提交精确匹配的 server 定义；`tools` 默认为空（拒绝全部），`["*"]` 才允许全部。不自动把导入的 MCP 工具外显到 KeelTerm MCP Server。stdio MCP 启动的是用户信任的本地程序，非操作系统级沙箱。不要注册不可信程序。
 
 ## 构建和测试
-Go 1.25+；下载依赖版本由 wazero.mod / wazero.sum 固定。离线包内包含 vendor 源码；在 GitHub fork 源码中运行 `go mod download -modfile=wazero.mod` 后用 `-mod=readonly`（没有 vendor）。无 wazero 的兼容构建必须显式 `-mod=mod` 并不使用 `wazero` tag。
+Go 1.25+；wazero 和 mvdan/sh 版本由 wazero.mod / wazero.sum 固定。离线包内包含 vendor 源码；在 GitHub fork 源码中运行 `go mod download -modfile=wazero.mod` 后用 `-mod=readonly`（没有 vendor）。无 wazero 的兼容构建必须显式 `-mod=mod` 并不使用 `wazero` tag。
 ```sh
 go test -modfile=wazero.mod -mod=vendor -tags 'sqlite wazero' -race ./...
 go vet -modfile=wazero.mod -mod=vendor -tags 'sqlite wazero' ./...
@@ -75,5 +83,5 @@ SQLite 构建需要系统头文件与链接库，Windows/macOS/Android 的 SQLit
 ## 安全与限制
 模型、外部 ACP、MCP 都是受信配置，原生工具执行无 OS 沙箱；不要把本机授权交给不可信 endpoint 或程序。没有完整进程树隔离、真实商业 Harness 验证、设备运行验证或正式兼容性认证。GUI/C ABI 不等同于已完成 Android APK。数据目录备份后再升级；SQLite 的 legacy JSON 是导入快照不是实时备份。
 
-## 后续安全路线图
-文件、网络、环境变量、命令、ACP/MCP 与辅助 Agent 审批的统一能力模型、分阶段开发及验收标准见 [Permission roadmap](docs/PERMISSION-ROADMAP.md)。聚焦轻量工具沙箱，不引入 Copilot CLI 式复杂架构；Bionic 式确定性 Shell Judge + 安全性/显式授权度/正确性三维 Reviewer，由 Harness 聚合，提供主模型纠错提示及受限申诉，新增本路径授权。路线图为拟实施设计，不代表当前已具备相应 OS 强制隔离。
+## 后续路线图
+[Identity / Workspace / Session](docs/IDENTITY-SESSION.md) · [Permission roadmap](docs/PERMISSION-ROADMAP.md)（GitHub Fork 开发分支中的完整文档）。

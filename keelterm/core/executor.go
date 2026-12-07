@@ -20,12 +20,20 @@ func (t Tool) backend() string {
 
 func validateToolBackend(t Tool) error {
 	switch t.backend() {
-	case "native":
+	case "native", "linux-bwrap":
+		if len(t.ShellAllow) > 128 {
+			return errors.New("shell allowlist too large")
+		}
+		for _, r := range t.ShellAllow {
+			if len(r) == 0 || len(r) > 64 {
+				return errors.New("invalid shell allowlist entry")
+			}
+		}
 		if t.Command == "" || strings.Contains(t.Command, "{{") || t.WASM != nil {
 			return errors.New("native tool requires a fixed command and no wasm configuration")
 		}
 	case "wazero":
-		if t.Command != "" {
+		if t.Command != "" || len(t.ShellAllow) > 0 {
 			return errors.New("wazero tool must not specify a native command")
 		}
 		if t.Timeout < 0 || t.Timeout > 30 {
@@ -42,6 +50,14 @@ func executeRegistered(ctx context.Context, t Tool, argv []string, args Obj, cwd
 	if err := validateToolBackend(t); err != nil {
 		return "", err
 	}
+	// The explicitly enabled trusted-native path preserves the original CLI
+	// semantics, including arbitrary registered shell dialects and scripts.
+	// The Judge is mandatory for isolated shell tools, opt-in for trusted native.
+	if t.backend() == "linux-bwrap" || (t.backend() == "native" && len(t.ShellAllow) > 0) {
+		if e := commandJudge(t, argv); e != nil {
+			return "", policyError("REVIEW_CORRECTNESS", e.Error()+"; use a registered structured tool or a supported literal shell script")
+		}
+	}
 	n := t.Timeout
 	if n <= 0 || n > 300 {
 		n = 30
@@ -51,6 +67,8 @@ func executeRegistered(ctx context.Context, t Tool, argv []string, args Obj, cwd
 	switch t.backend() {
 	case "native":
 		return executeNative(ctx, t, argv, cwd)
+	case "linux-bwrap":
+		return executeLinuxSandbox(ctx, t, argv)
 	case "wazero":
 		return executeWASM(ctx, t, argv, args)
 	default:
@@ -62,6 +80,9 @@ func executeNative(ctx context.Context, t Tool, argv []string, cwd string) (stri
 	cmd := exec.CommandContext(ctx, t.Command, argv...)
 	cmd.Dir = cwd
 	cmd.Env = cleanEnv()
+	return runCappedCommand(ctx, cmd)
+}
+func runCappedCommand(ctx context.Context, cmd *exec.Cmd) (string, error) {
 	cmd.WaitDelay = 2 * time.Second
 	out, errout := &capped{n: 256 * 1024}, &capped{n: 64 * 1024}
 	cmd.Stdout = out
@@ -78,9 +99,12 @@ func executeNative(ctx context.Context, t Tool, argv []string, cwd string) (stri
 }
 
 func backendStatus() Obj {
-	return Obj{"native": Obj{"available": true, "isolation": "trusted-host"}, "wazero": Obj{"available": wasmAvailable(), "isolation": "wasm-in-process", "runtime": "wazero v1.12.0 / interpreter / WASI Preview 1", "hostFilesystem": false, "hostNetwork": false, "hostEnvironment": false, "maxConcurrent": 2}}
+	return Obj{"linux-bwrap": Obj{"available": linuxSandboxAvailable(), "isolation": "linux-namespaces-no-workspace", "probe": "binary presence only; launch can fail"}, "fileBroker": Obj{"available": fileBrokerAvailable(), "isolation": "openat2 descriptor containment"}, "native": Obj{"available": true, "isolation": "trusted-host"}, "wazero": Obj{"available": wasmAvailable(), "isolation": "wasm-in-process", "runtime": "wazero v1.12.0 / interpreter / WASI Preview 1", "hostFilesystem": false, "hostNetwork": false, "hostEnvironment": false, "maxConcurrent": 2}}
 }
 func toolBackend(c Config, name string) string {
+	if isSandboxBuiltin(name) {
+		return "capability-broker"
+	}
 	if name == "platform_info" {
 		return "builtin"
 	}

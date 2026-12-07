@@ -30,7 +30,7 @@ type acp2Session struct {
 
 func newACP2(a *App, w *Wire) *ACP2 { return &ACP2{a: a, w: w, attached: map[string]*acp2Session{}} }
 func (v *ACP2) initialize(q RPC) {
-	v.w.reply(q.ID, Obj{"protocolVersion": 2, "info": Obj{"name": "keelterm", "version": "0.3.0-dev"}, "capabilities": Obj{"session": Obj{"mcp": Obj{"stdio": Obj{}, "http": Obj{}}}}, "authMethods": []Obj{}}, nil)
+	v.w.reply(q.ID, Obj{"protocolVersion": 2, "info": Obj{"name": "keelterm", "version": "0.5.3-preview"}, "capabilities": Obj{"session": Obj{"mcp": Obj{"stdio": Obj{}, "http": Obj{}}}}, "authMethods": []Obj{}}, nil)
 }
 func (v *ACP2) update(id string, u Obj) {
 	v.w.notify("session/update", Obj{"sessionId": id, "update": u})

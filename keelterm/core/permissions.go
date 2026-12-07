@@ -6,14 +6,15 @@ import (
 )
 
 type Permission struct {
-	ID      string `json:"id"`
-	Session string `json:"session"`
-	Request Obj    `json:"request"`
-	answer  chan string
+	ID       string `json:"id"`
+	Session  string `json:"session"`
+	Request  Obj    `json:"request"`
+	answer   chan string
+	answered bool
 }
 
 func (a *App) permission(sid string, v Obj) Obj {
-	p := &Permission{uid(), sid, v, make(chan string, 1)}
+	p := &Permission{ID: uid(), Session: sid, Request: v, answer: make(chan string, 1)}
 	a.mu.Lock()
 	a.permissions[p.ID] = p
 	a.mu.Unlock()
@@ -45,7 +46,7 @@ func (a *App) answerPermission(id, option string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	p := a.permissions[id]
-	if p == nil {
+	if p == nil || p.answered {
 		return errors.New("permission request expired")
 	}
 	valid := option == ""
@@ -59,6 +60,7 @@ func (a *App) answerPermission(id, option string) error {
 	}
 	select {
 	case p.answer <- option:
+		p.answered = true
 		return nil
 	default:
 		return errors.New("already answered")

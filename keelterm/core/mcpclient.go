@@ -69,7 +69,7 @@ func newMCP(ctx context.Context, c MCPConfig, cwd string) (*MCPClient, error) {
 		}
 		m.peer = p
 	}
-	r, e := m.call(ctx, "initialize", Obj{"protocolVersion": "2025-11-25", "capabilities": Obj{}, "clientInfo": Obj{"name": "keelterm", "version": "0.3.0-dev"}})
+	r, e := m.call(ctx, "initialize", Obj{"protocolVersion": "2025-11-25", "capabilities": Obj{}, "clientInfo": Obj{"name": "keelterm", "version": "0.5.3-preview"}})
 	if e != nil {
 		m.close()
 		return nil, e
@@ -234,7 +234,7 @@ func (a *App) importMCP(ctx context.Context, s *Session, c Config) (map[string]i
 		selected[n] = true
 	}
 	for _, m := range c.MCPServers {
-		if !m.Enabled || !(m.AllowModel || selected[m.Name] && m.AllowACP) {
+		if !m.Enabled || !(m.AllowModel || selected[m.Name] && m.AllowACP) || !mcpPolicyAllowed(c, m) || !sessionMCPAllowed(c, s, m) {
 			continue
 		}
 		cl, e := newMCP(ctx, m, s.Cwd)
@@ -336,8 +336,8 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (Obj, error) {
 			break
 		}
 	}
-	if found == nil {
-		return nil, errors.New("MCP server not enabled")
+	if found == nil || !mcpPolicyAllowed(c, *found) {
+		return nil, errors.New("MCP server not enabled or trusted transport not authorized")
 	}
 	cwd := a.dir
 	if id := str(p["id"]); id != "" {
@@ -395,4 +395,27 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (Obj, error) {
 		return m.call(ctx, op, Obj{"name": str(p["name"]), "arguments": obj(p["arguments"])})
 	}
 	return nil, errors.New("unsupported MCP operation")
+}
+
+func mcpPolicyAllowed(c Config, m MCPConfig) bool {
+	if m.Transport == "stdio" {
+		return c.Sandbox.TrustedPeers
+	}
+	return m.Transport == "http" && c.Sandbox.AllowRemoteMCP
+}
+func (a *App) liveMCPAllowed(old MCPConfig, name string, s *Session) bool {
+	c := a.config()
+	for _, m := range c.MCPServers {
+		if reflect.DeepEqual(m, old) && m.Enabled && mcpPolicyAllowed(c, m) && allowedMCPTool(m, name) {
+			if m.AllowModel {
+				return true
+			}
+			for _, n := range s.MCP {
+				if m.AllowACP && m.Name == n {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
