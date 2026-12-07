@@ -45,7 +45,10 @@ jobs:
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v6
       - name: Install Android SDK and pinned NDK
-        run: sdkmanager --install 'platforms;android-37' 'ndk;27.2.12479018'
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-37' 'ndk;27.2.12479018'
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
       - name: Install Vulkan shader compiler
         run: sudo apt-get update && sudo apt-get install -y glslc
       - name: JVM unit tests and APK
