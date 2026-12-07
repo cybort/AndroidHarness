@@ -47,8 +47,12 @@ jobs:
       - name: Install Android SDK and pinned NDK
         run: |
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          "$SDK/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-37' 'ndk;27.2.12479018'
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-37.0' 'ndk;27.2.12479018'
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+      - name: Verify installed platform
+        run: test -f "$ANDROID_HOME/platforms/android-37.0/android.jar" || test -f "$ANDROID_HOME/platforms/android-37/android.jar"
+      - name: Build JNI libraries independently of Gradle
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" bash keelterm/wasm/build-android.sh
       - name: Install Vulkan shader compiler
         run: sudo apt-get update && sudo apt-get install -y glslc
       - name: JVM unit tests and APK
