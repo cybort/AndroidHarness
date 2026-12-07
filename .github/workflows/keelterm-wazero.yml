@@ -29,6 +29,20 @@ jobs:
         run: KEEL_WASI_FIXTURE="${RUNNER_TEMP}/keel-guest.wasm" go test -mod=mod -race -v ./...
       - name: Static checks
         run: go vet -mod=mod ./...
+      - name: Prepare offline Go dependencies for local GUI builds
+        run: |
+          mkdir -p "$RUNNER_TEMP/keel-go-build"
+          go mod vendor
+          cp go.mod go.sum "$RUNNER_TEMP/keel-go-build/"
+          tar -czf "$RUNNER_TEMP/keel-go-build/vendor.tar.gz" vendor
+          tar -C "$(go env GOROOT)" -czf "$RUNNER_TEMP/keel-go-build/go-linux-amd64.tar.gz" .
+          cd "$RUNNER_TEMP/keel-go-build"
+          sha256sum *.tar.gz go.mod go.sum > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: keel-go-build-dependencies
+          path: ${{ runner.temp }}/keel-go-build
+          retention-days: 7
   android:
     needs: wasi
     runs-on: ubuntu-latest
