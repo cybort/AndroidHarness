@@ -11,5 +11,15 @@
             android:name="com.androidharness.app.browser.TestHostActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <provider
+            android:name="com.androidharness.app.keelterm.KeelDocumentsTestProvider"
+            android:authorities="${applicationId}.keel.documents.fixture"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
     </application>
 </manifest>

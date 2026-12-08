@@ -30,7 +30,7 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 		}
 	}()
 	defs := []Obj{}
-	for _, d := range append(toolDefs(c, "model"), extraToolDefs(c)...) {
+	for _, d := range append(toolDefs(c, "model"), a.extraToolDefs(c)...) {
 		if !sessionToolAllowed(c, s, str(d["name"])) {
 			continue
 		}

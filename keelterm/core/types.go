@@ -120,6 +120,7 @@ type Session struct {
 	Busy            bool            `json:"busy"`
 }
 type App struct {
+	saf embeddedWorkspaceFiles // installed before starting the embedded server
 	audit       []SandboxAudit
 	grants      map[string]PathGrant
 	mu          sync.Mutex

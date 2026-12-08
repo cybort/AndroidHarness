@@ -46,6 +46,7 @@ func KeelStart(dir *C.char) *C.char {
 		return bridgeResult(Obj{"error": e.Error()})
 	}
 	a.embedded = true
+	attachEmbeddedSaf(a)
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan string, 1)
 	done := make(chan error, 1)

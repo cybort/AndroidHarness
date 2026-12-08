@@ -232,7 +232,7 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 				a.mu.Unlock()
 				sort.Slice(list, func(i, j int) bool { return str(list[i]["updated"]) > str(list[j]["updated"]) })
 				c := a.config()
-				write(w, Obj{"sessions": list, "config": c, "skills": skills(c), "tools": append(toolDefs(c, "gui"), extraToolDefs(c)...), "dataDir": a.dir, "storage": a.db.kind(), "mcpUrl": origin + "/mcp", "permissions": a.permissionList(), "grants": a.grantList(), "sandboxAudit": a.auditList(), "executionBackends": backendStatus()})
+				write(w, Obj{"sessions": list, "config": c, "skills": skills(c), "tools": append(toolDefs(c, "gui"), a.extraToolDefs(c)...), "dataDir": a.dir, "storage": a.db.kind(), "mcpUrl": origin + "/mcp", "permissions": a.permissionList(), "grants": a.grantList(), "sandboxAudit": a.auditList(), "executionBackends": a.backendStatus()})
 			case "session":
 				s, e := a.get(r.URL.Query().Get("id"))
 				if e != nil {

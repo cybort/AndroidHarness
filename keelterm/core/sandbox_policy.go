@@ -156,6 +156,9 @@ func (a *App) requestPath(ctx context.Context, s *Session, c Config, op, path, c
 		}
 	}
 	detail := Obj{"title": op, "path": path, "workspace": s.Cwd, "channel": channel, "scope": "session: same operation across workspace; path: exact file or explicitly shown subtree, 7 days", "rootId": rootID}
+	if strings.HasPrefix(rootID, "saf:") {
+		detail["workspace"] = ws + " (Android folder)"
+	}
 	if op == "workspace_create" {
 		detail["bytes"] = len(content)
 		detail["sha256"] = fmt.Sprintf("%x", sha256.Sum256([]byte(content)))

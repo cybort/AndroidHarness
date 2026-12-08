@@ -2,6 +2,9 @@ package com.androidharness.app.keelterm
 
 import android.content.*
 import android.os.*
+import android.provider.DocumentsContract
+import java.io.File
+import java.util.UUID
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -24,6 +27,52 @@ class KeelIntegrationDeviceTest {
         val r = JSONObject(WazeroNative.run(tiny, q.toString().toByteArray(Charsets.UTF_8)))
         assertTrue(r.toString(), r.getBoolean("ok"))
     }
+    @Test fun safBrokerReadsAndCreatesWithoutOverwriting() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val tree = DocumentsContract.buildTreeDocumentUri(ctx.packageName + ".keel.documents.fixture", "root")
+        val initial = File(ctx.cacheDir, "keelterm-documents-fixture").apply { mkdirs() }
+        val name = "read-${UUID.randomUUID()}.txt"
+        val created = "write-${UUID.randomUUID()}.txt"
+        File(initial, name).writeText("provider bytes")
+        val target = "a".repeat(64)
+        var grantActive = true
+        val broker = SafWorkspaceBroker(ctx, { _, _ -> }, { _, _ -> grantActive })
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val selection = broker.select(target, tree, flags)
+        fun read(key: String, token: String, file: String) =
+            broker.read(key, token, listOf(file), null, {}) { fd ->
+                ParcelFileDescriptor.fromFd(fd).let {
+                    ParcelFileDescriptor.AutoCloseInputStream(it).bufferedReader().use { r -> r.readText() }
+                }
+            }
+        try {
+            assertTrue(selection.writable)
+            assertEquals("provider bytes", read(target, selection.token, name))
+            assertTrue(runCatching { read("b".repeat(64), selection.token, name) }.isFailure)
+            assertTrue(runCatching { read(target, selection.token, "..") }.isFailure)
+            assertTrue(runCatching { broker.create(target, selection.token, listOf(name), null, {}) {
+                fail("existing document must never be opened for writing")
+            } }.exceptionOrNull() is java.io.IOException)
+            broker.create(target, selection.token, listOf(created), null, {}) { fd ->
+                ParcelFileDescriptor.fromFd(fd).let {
+                    ParcelFileDescriptor.AutoCloseOutputStream(it).use { w -> w.write("new document".toByteArray()) }
+                }
+            }
+            assertEquals("new document", read(target, selection.token, created))
+            assertEquals("provider bytes", read(target, selection.token, name))
+            val replacement = broker.select(target, tree, flags)
+            assertNotEquals(selection.token, replacement.token)
+            assertTrue(runCatching { read(target, selection.token, name) }.exceptionOrNull() is SecurityException)
+            grantActive = false
+            assertNull(broker.current(target))
+            assertTrue(runCatching { read(target, replacement.token, name) }.exceptionOrNull() is SecurityException)
+        } finally {
+            broker.clear(target)
+            File(initial, name).delete()
+            File(initial, created).delete()
+        }
+    }
+
     @Test fun embeddedCoreAndMcp() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val latch = CountDownLatch(1)
@@ -62,6 +111,7 @@ class KeelIntegrationDeviceTest {
             val state = request("/api/state",ep.getString("token"))
             val backends = state.getJSONObject("executionBackends")
             assertTrue("Embedded WASI must remain available", backends.getJSONObject("wazero").getBoolean("available"))
+            assertTrue("Private SAF JNI bridge must be attached", backends.getJSONObject("android-saf").getBoolean("available"))
             assertFalse("Android must not enable the Linux openat2 file broker", backends.getJSONObject("fileBroker").getBoolean("available"))
             assertTrue("Trusted native backend must remain available", backends.getJSONObject("native").getBoolean("available"))
             val rpc = JSONObject().put("jsonrpc","2.0").put("id",1).put("method","tools/list").put("params",JSONObject())
