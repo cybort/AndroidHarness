@@ -5,6 +5,7 @@ import android.os.*
 import android.provider.DocumentsContract
 import java.io.File
 import java.util.UUID
+import org.keelterm.bridge.NativeCore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -70,6 +71,95 @@ class KeelIntegrationDeviceTest {
             broker.clear(target)
             File(initial, name).delete()
             File(initial, created).delete()
+        }
+    }
+
+    @Test fun safToolUsesNativeDescriptorAfterApproval() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val fixture = File(ctx.cacheDir, "keelterm-documents-fixture").apply { mkdirs() }
+        val tree = DocumentsContract.buildTreeDocumentUri(ctx.packageName + ".keel.documents.fixture", "root")
+        val dir = File(ctx.cacheDir, "keelterm-tool-test-${UUID.randomUUID()}").apply { mkdirs() }
+        val source = File(fixture, "读-${UUID.randomUUID()}.txt").apply { writeText("JNI → Go · 日本語") }
+        val destination = File(fixture, "新-${UUID.randomUUID()}.txt")
+        val broker = SafWorkspaceBroker(ctx, { _, _ -> }, { _, _ -> true })
+        var workspace: String? = null
+        try {
+            NativeCore.installSaf(KeelSafCallbacks(broker))
+            val endpoint = JSONObject(NativeCore.start(dir.absolutePath))
+            assertFalse(endpoint.toString(), endpoint.has("error"))
+            fun request(path: String, body: JSONObject? = null): JSONObject {
+                val c = URL(endpoint.getString("url") + "/api/" + path).openConnection() as HttpURLConnection
+                try {
+                    c.connectTimeout = 3000; c.readTimeout = 3000
+                    c.setRequestProperty("Authorization", "Bearer " + endpoint.getString("token"))
+                    if (body != null) {
+                        c.requestMethod = "POST"; c.doOutput = true
+                        c.setRequestProperty("Content-Type", "application/json")
+                        c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                    }
+                    val status = c.responseCode
+                    val result = (if (status == 200) c.inputStream else c.errorStream)
+                        ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    assertEquals(result, 200, status)
+                    return JSONObject(result)
+                } finally { c.disconnect() }
+            }
+            fun awaitJson(fetch: () -> JSONObject?): JSONObject {
+                val expires = SystemClock.elapsedRealtime() + 5_000
+                while (SystemClock.elapsedRealtime() < expires) {
+                    fetch()?.let { return it }
+                    Thread.sleep(25)
+                }
+                throw AssertionError("Timed out awaiting KeelTerm tool event")
+            }
+            val config = request("state").getJSONObject("config")
+            config.getJSONObject("sandbox").put("fileTools", true)
+            config.put("workspaces", org.json.JSONArray().put(
+                JSONObject().put("id", "fixture").put("name", "Fixture").put("root", ctx.cacheDir.canonicalPath),
+            ))
+            assertTrue(request("config", config).getBoolean("ok"))
+            val key = JSONObject(NativeCore.safWorkspaces()).getJSONArray("workspaces").getJSONObject(0).getString("key")
+            workspace = key
+            broker.select(key, tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            val session = request("new", JSONObject().put("workspaceId", "fixture").put("title", "SAF test")).getString("id")
+            fun invoke(name: String, file: String, text: String = "", option: String = "once"): JSONObject {
+                val previous = request("session?id=$session").getJSONArray("events").length()
+                val args = JSONObject().put("path", file)
+                if (name == "workspace_create") args.put("content", text)
+                assertTrue(request("tool", JSONObject().put("id", session).put("name", name)
+                    .put("arguments", args)).getBoolean("ok"))
+                val pending = awaitJson {
+                    val p = request("state").getJSONArray("permissions")
+                    if (p.length() == 0) null else p.getJSONObject(0)
+                }
+                assertTrue(request("permission", JSONObject().put("id", pending.getString("id"))
+                    .put("optionId", option)).getBoolean("ok"))
+                val event = awaitJson {
+                    val snapshot = request("session?id=$session")
+                    val events = snapshot.getJSONArray("events")
+                    if (snapshot.optBoolean("busy")) null else (previous until events.length())
+                        .map { events.getJSONObject(it) }.firstOrNull { it.getString("kind") == "tool_end" }
+                }
+                return event
+            }
+            val denied = invoke("workspace_read", source.name, option = "deny")
+            assertTrue(denied.getJSONObject("data").getBoolean("error"))
+            val read = invoke("workspace_read", source.name)
+            assertFalse(read.toString(), read.getJSONObject("data").getBoolean("error"))
+            assertEquals("JNI → Go · 日本語", read.getString("text"))
+            val write = invoke("workspace_create", destination.name, "新しい内容")
+            assertFalse(write.toString(), write.getJSONObject("data").getBoolean("error"))
+            assertEquals("新しい内容", destination.readText())
+            val collision = invoke("workspace_create", destination.name, "must not overwrite")
+            assertTrue(collision.getJSONObject("data").getBoolean("error"))
+            assertEquals("新しい内容", destination.readText())
+        } finally {
+            runCatching { NativeCore.stop() }
+            runCatching { NativeCore.installSaf(null) }
+            workspace?.let(broker::clear)
+            source.delete()
+            destination.delete()
+            dir.deleteRecursively()
         }
     }
 

@@ -115,7 +115,7 @@ internal class SafWorkspaceBroker(
             if (newId in prior.ids) throw IOException("Provider returned an existing document")
             val uri = DocumentsContract.buildDocumentUriUsingTree(b.tree, newId)
             val found = child(b, parent, name, cancellation)
-            if (found?.id != newId || found.mime == Document.MIME_TYPE_DIR || found.flags and Document.FLAG_SUPPORTS_WRITE == 0) {
+            if (found == null || found.id != newId || found.mime == Document.MIME_TYPE_DIR || found.flags and Document.FLAG_SUPPORTS_WRITE == 0) {
                 throw IOException("Provider did not create an exact writable document; no content written")
             }
             requireBinding(workspace, token, READ or WRITE)
