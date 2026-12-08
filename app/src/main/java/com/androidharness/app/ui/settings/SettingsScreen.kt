@@ -586,7 +586,11 @@ private fun SettingsScreenContent(
                         }
                         SettingsPage.BACKGROUND -> BackgroundSettingsSection(container, settings)
                         SettingsPage.STORAGE -> StorageSection(container)
-                        SettingsPage.ENVIRONMENT -> TerminalSection(container, envState, shizukuState, serviceState)
+                        SettingsPage.ENVIRONMENT -> {
+                            TerminalSection(container, envState, shizukuState, serviceState)
+                            com.androidharness.app.keelterm.WazeroSettings()
+                            com.androidharness.app.keelterm.KeelCoreSettings()
+                        }
                         SettingsPage.TROUBLESHOOTING -> TroubleshootingSection(container, ::openPage)
                         SettingsPage.PROVIDER_DEBUG -> ProviderDebugSection(container)
                         SettingsPage.BACKUP -> {

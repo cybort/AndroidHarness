@@ -96,6 +96,8 @@
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.AndroidHarness">
 
+        <service android:name=".keelterm.KeelCoreService" android:exported="false" android:process=":keelcore" />
+
         <service android:name=".data.transfer.FtpShareService" android:exported="false" android:foregroundServiceType="dataSync" />
 
         <!-- Finds the wireless debugging pairing port while the user is in Settings. -->
