@@ -60,7 +60,10 @@ class KeelIntegrationDeviceTest {
                 } finally { c.disconnect() }
             }
             val state = request("/api/state",ep.getString("token"))
-            assertTrue(state.getJSONObject("executionBackends").getJSONObject("wazero").getBoolean("available"))
+            val backends = state.getJSONObject("executionBackends")
+            assertTrue("Embedded WASI must remain available", backends.getJSONObject("wazero").getBoolean("available"))
+            assertFalse("Android must not enable the Linux openat2 file broker", backends.getJSONObject("fileBroker").getBoolean("available"))
+            assertTrue("Trusted native backend must remain available", backends.getJSONObject("native").getBoolean("available"))
             val rpc = JSONObject().put("jsonrpc","2.0").put("id",1).put("method","tools/list").put("params",JSONObject())
             val mcp = request("/mcp",state.getJSONObject("config").getString("mcpToken"),rpc)
             assertTrue(mcp.getJSONObject("result").getJSONArray("tools").length()>0)

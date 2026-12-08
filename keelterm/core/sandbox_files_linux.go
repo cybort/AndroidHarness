@@ -1,5 +1,7 @@
-//go:build linux && wazero
+//go:build linux && !android && wazero
 
+// Android also matches the linux build tag, but its app seccomp policy may
+// terminate the process on openat2 rather than return an error.
 package main
 
 import (

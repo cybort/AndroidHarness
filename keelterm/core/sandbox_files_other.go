@@ -1,4 +1,4 @@
-//go:build !linux || !wazero
+//go:build !linux || android || !wazero
 
 package main
 
