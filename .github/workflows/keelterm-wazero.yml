@@ -151,7 +151,22 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: ./gradlew :app:connectedDebugAndroidTest -PkeelWazero=true -PkeelCore=true -Pandroid.testInstrumentationRunnerArguments.class=com.androidharness.app.keelterm.KeelIntegrationDeviceTest --no-daemon --stacktrace
+          script: >-
+            bash -c 'status=0;
+            ./gradlew :app:connectedDebugAndroidTest -PkeelWazero=true -PkeelCore=true -Pandroid.testInstrumentationRunnerArguments.class=com.androidharness.app.keelterm.KeelIntegrationDeviceTest --no-daemon --stacktrace || status=$?;
+            if [ "$status" -ne 0 ]; then
+              mkdir -p app/build/keelterm-device-diagnostics;
+              adb logcat -d -b crash -v threadtime > app/build/keelterm-device-diagnostics/adb-crash.txt || true;
+              adb logcat -d -b main -b system -v threadtime AndroidRuntime:V GoLog:V Go:V libc:V DEBUG:V ActivityManager:I TestRunner:V GoKeelTerm:V "*:S" > app/build/keelterm-device-diagnostics/adb-runtime.txt || true;
+              adb shell ps -A > app/build/keelterm-device-diagnostics/adb-processes.txt || true;
+            fi;
+            exit "$status"'
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: keelterm-android-diagnostics
+          path: app/build/keelterm-device-diagnostics/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         if: always()
         with:
