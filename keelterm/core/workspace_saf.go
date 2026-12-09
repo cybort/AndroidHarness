@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -27,10 +28,20 @@ func safWorkspace(c Config, s *Session) (Workspace, bool) {
 		return Workspace{}, false
 	}
 	saved := s.Profile.Workspace
+	if saved.Root != s.Cwd {
+		return Workspace{}, false
+	}
 	for _, w := range c.Workspaces {
-		if w.ID == saved.ID && w.Root == saved.Root && w.Root == s.Cwd {
+		if w.ID != saved.ID || !filepath.IsAbs(w.Root) {
+			continue
+		}
+		// Session setup resolves the root, but the Android picker keys its
+		// binding by the original registry row. Canonicalize only for
+		// comparison, and return the unmodified row.
+		if root, err := filepath.EvalSymlinks(filepath.Clean(w.Root)); err == nil && root == saved.Root {
 			return w, true
 		}
+		return Workspace{}, false
 	}
 	return Workspace{}, false
 }
@@ -74,6 +85,11 @@ func (a *App) invokeSafFile(ctx context.Context, s *Session, c Config, name, raw
 	revalidate := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		// Do not hold the core mutex while resolving a local path. If a
+		// symlink was retargeted while approval was pending, deny the call.
+		if _, ok := safWorkspace(c, s); !ok {
+			return policyError("POLICY_DENIED", "workspace root changed")
 		}
 		a.mu.Lock()
 		defer a.mu.Unlock()

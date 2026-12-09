@@ -8,6 +8,9 @@ import android.provider.DocumentsContract.Document
 import android.provider.DocumentsProvider
 import java.io.File
 import java.io.FileNotFoundException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /** Debug test fixture only; never serves anything outside its own fixture directory. */
 class KeelDocumentsTestProvider : DocumentsProvider() {
@@ -39,13 +42,36 @@ class KeelDocumentsTestProvider : DocumentsProvider() {
 
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
         require(!displayName.contains('/'))
-        val id = "$parentDocumentId/$displayName"
+        createGate.get()?.takeIf { it.documentName == displayName }?.let { gate ->
+            gate.entered.countDown()
+            if (!gate.release.await(25, TimeUnit.SECONDS)) throw FileNotFoundException("fixture gate timed out")
+        }
+        // Exercise providers that choose a different name even for a portable request.
+        val selectedName = if (displayName.startsWith("rename-unexpected-")) "provider-$displayName" else displayName
+        val id = "$parentDocumentId/$selectedName"
         if (!file(id).createNewFile()) throw FileNotFoundException("exists")
         return id
     }
 
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor =
         ParcelFileDescriptor.open(file(documentId), ParcelFileDescriptor.parseMode(mode))
+
+    private data class CreateGate(
+        val documentName: String, val entered: CountDownLatch, val release: CountDownLatch,
+    )
+
+    companion object {
+        private val createGate = AtomicReference<CreateGate>()
+
+        internal fun pauseCreate(name: String, entered: CountDownLatch, release: CountDownLatch): AutoCloseable {
+            val gate = CreateGate(name, entered, release)
+            check(createGate.compareAndSet(null, gate))
+            return AutoCloseable {
+                createGate.compareAndSet(gate, null)
+                release.countDown()
+            }
+        }
+    }
 
     private fun entries(projection: Array<out String>?, docs: List<Pair<String, File>>): Cursor {
         val cols = projection ?: arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,

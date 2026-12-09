@@ -54,6 +54,8 @@ jobs:
         run: GOOS=wasip1 GOARCH=wasm CGO_ENABLED=0 go build -modfile=wazero.mod -mod=readonly -trimpath -o "$RUNNER_TEMP/keel-snapshot.wasm" ./examples/wasi-snapshot
       - name: Test full core and all protocol fixtures
         run: KEEL_WASI_FIXTURE="$RUNNER_TEMP/keel-core-guest.wasm" KEEL_SNAPSHOT_FIXTURE="$RUNNER_TEMP/keel-snapshot.wasm" go test -modfile=wazero.mod -mod=readonly -tags 'sqlite wazero' -race -v ./...
+      - name: Embedded bridge lifecycle regressions
+        run: go test -modfile=wazero.mod -mod=readonly -tags 'androidbridge wazero' -race -v -run '^TestBridge' .
       - name: Vet and JS syntax checks
         run: |
           go vet -modfile=wazero.mod -mod=readonly -tags 'sqlite wazero' ./...
@@ -153,7 +155,7 @@ jobs:
           disable-animations: true
           # The emulator action executes the script one line at a time.
           script: >-
-            bash -c 'status=0; ./gradlew :app:connectedDebugAndroidTest -PkeelWazero=true -PkeelCore=true -Pandroid.testInstrumentationRunnerArguments.class=com.androidharness.app.keelterm.KeelIntegrationDeviceTest --no-daemon --stacktrace || status=$?; if [ "$status" -ne 0 ]; then mkdir -p app/build/keelterm-device-diagnostics; adb logcat -d -b crash -v threadtime > app/build/keelterm-device-diagnostics/adb-crash.txt || true; adb logcat -d -b main -b system -v threadtime AndroidRuntime:V GoLog:V Go:V libc:V DEBUG:V ActivityManager:I TestRunner:V GoKeelTerm:V "*:S" > app/build/keelterm-device-diagnostics/adb-runtime.txt || true; adb shell ps -A > app/build/keelterm-device-diagnostics/adb-processes.txt || true; fi; exit "$status"'
+            bash -c 'status=0; ./gradlew :app:connectedDebugAndroidTest -PkeelWazero=true -PkeelCore=true -Pandroid.testInstrumentationRunnerArguments.package=com.androidharness.app.keelterm --no-daemon --stacktrace || status=$?; if [ "$status" -ne 0 ]; then mkdir -p app/build/keelterm-device-diagnostics; adb logcat -d -b crash -v threadtime > app/build/keelterm-device-diagnostics/adb-crash.txt || true; adb logcat -d -b main -b system -v threadtime AndroidRuntime:V GoLog:V Go:V libc:V DEBUG:V ActivityManager:I TestRunner:V GoKeelTerm:V "*:S" > app/build/keelterm-device-diagnostics/adb-runtime.txt || true; adb shell ps -A > app/build/keelterm-device-diagnostics/adb-processes.txt || true; fi; exit "$status"'
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

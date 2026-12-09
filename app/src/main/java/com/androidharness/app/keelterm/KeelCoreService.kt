@@ -4,6 +4,7 @@ import android.app.Service
 import android.content.Intent
 import android.os.*
 import android.net.Uri
+import android.util.Log
 import org.json.JSONObject
 import org.keelterm.bridge.NativeCore
 import java.io.File
@@ -15,11 +16,11 @@ import java.util.concurrent.Executors
  * token go only to a bound in-app client. Closing the workspace stops its core.
  */
 class KeelCoreService : Service() {
-    private val worker = Executors.newSingleThreadExecutor()
     private val saf by lazy { SafWorkspaceBroker(applicationContext) }
-    private var endpoint: String? = null // worker thread only
+    private val owner = Any()
+    private var destroyed = false // main looper only
     private val messenger = Messenger(Handler(Looper.getMainLooper()) { msg ->
-        if (msg.sendingUid != android.os.Process.myUid() || msg.replyTo == null) return@Handler false
+        if (destroyed || msg.sendingUid != android.os.Process.myUid() || msg.replyTo == null) return@Handler false
         val action = msg.what
         if (action !in setOf(OPEN, LIST_FOLDERS, SELECT_FOLDER, CLEAR_FOLDER)) return@Handler false
         val reply = msg.replyTo
@@ -27,15 +28,15 @@ class KeelCoreService : Service() {
         worker.execute {
             val result = try {
                 when (action) {
-                    OPEN -> endpoint ?: run {
-                        NativeCore.installSaf(KeelSafCallbacks(saf))
-                        NativeCore.start(File(noBackupFilesDir, "keel-core").absolutePath).also {
-                            val json = JSONObject(it)
-                            check(!json.has("error")) { json.optString("error") }
-                            endpoint = it
-                        }
+                    OPEN -> {
+                        val response = host.open(owner, File(noBackupFilesDir, "keel-core").absolutePath, KeelSafCallbacks(saf))
+                        val json = JSONObject(response)
+                        if (json.has("error") && !json.optBoolean("stopping")) {
+                            JSONObject().put("error", "Core startup failed").toString()
+                        } else response
                     }
                     LIST_FOLDERS -> {
+                        check(host.owns(owner))
                         val list = JSONObject(NativeCore.safWorkspaces())
                         val workspaces = list.getJSONArray("workspaces")
                         for (i in 0 until workspaces.length()) {
@@ -47,6 +48,7 @@ class KeelCoreService : Service() {
                         list.toString()
                     }
                     else -> {
+                        check(host.owns(owner))
                         val key = data.getString("workspace").orEmpty()
                         val list = JSONObject(NativeCore.safWorkspaces()).getJSONArray("workspaces")
                         require((0 until list.length()).any { list.getJSONObject(it).getString("key") == key })
@@ -73,17 +75,23 @@ class KeelCoreService : Service() {
     })
     override fun onBind(intent: Intent?): IBinder = messenger.binder
     override fun onDestroy() {
+        destroyed = true
         worker.execute {
-            if (endpoint != null) {
-                runCatching { NativeCore.stop() }
-                runCatching { NativeCore.installSaf(null) }
-                endpoint = null
+            try {
+                if (!JSONObject(host.close(owner)).optBoolean("ok")) {
+                    Log.i("KeelCoreService", "KeelTerm is still draining a provider operation")
+                }
+            } catch (_: Exception) {
+                Log.w("KeelCoreService", "KeelTerm shutdown did not complete")
             }
         }
-        worker.shutdown()
         super.onDestroy()
     }
     companion object {
+        // Old onDestroy work and requests from a newly created Service must use
+        // one queue. An instance-local executor could clear a newer JNI resolver.
+        private val worker = Executors.newSingleThreadExecutor()
+        private val host = KeelCoreHost()
         const val OPEN = 1
         const val RESULT = 2
         const val LIST_FOLDERS = 3

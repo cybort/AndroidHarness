@@ -13,6 +13,9 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+/** A broker-authored, path-free error safe to send to the tool caller. */
+internal class SafCreateNameException(message: String) : IOException(message)
+
 /**
  * Owns persisted tree associations in the private :keelcore process. A binding token
  * changes whenever a tree is (re)selected, so old tool approvals cannot follow it.
@@ -96,9 +99,10 @@ internal class SafWorkspaceBroker(
         synchronized(treeWriteLock) {
             val b = requireBinding(workspace, token, READ or WRITE)
             requirePath(segments)
+            val name = segments.last()
+            requirePortableCreateName(name)
             val parent = directory(b, segments.dropLast(1), cancellation)
             if (parent.flags and Document.FLAG_DIR_SUPPORTS_CREATE == 0) throw IOException("Folder does not support new files")
-            val name = segments.last()
             val prior = children(b, parent, name, cancellation)
             if (prior.match != null) throw IOException("Document already exists")
             requireBinding(workspace, token, READ or WRITE)
@@ -107,16 +111,24 @@ internal class SafWorkspaceBroker(
             val parentUri = DocumentsContract.buildDocumentUriUsingTree(b.tree, parent.id)
             val created = DocumentsContract.createDocument(resolver, parentUri, "application/octet-stream", name)
                 ?: throw IOException("Provider refused to create a document")
-            // Never mutate previously observed documents, nor trust an out-of-tree URI.
-            if (created.authority != b.tree.authority || !DocumentsContract.isDocumentUri(resolverContext, created)) {
-                throw IOException("Provider returned an invalid document")
-            }
-            val newId = DocumentsContract.getDocumentId(created)
-            if (newId in prior.ids) throw IOException("Provider returned an existing document")
-            val uri = DocumentsContract.buildDocumentUriUsingTree(b.tree, newId)
-            val found = child(b, parent, name, cancellation)
-            if (found == null || found.id != newId || found.mime == Document.MIME_TYPE_DIR || found.flags and Document.FLAG_SUPPORTS_WRITE == 0) {
-                throw IOException("Provider did not create an exact writable document; no content written")
+            // SAF does not guarantee an exact create, or an ownership token suitable
+            // for rollback. A returned URI is not proof that nobody else owns or
+            // is now using that document. Never delete it or an inferred name.
+            val uri = try {
+                if (created.authority != b.tree.authority ||
+                    !DocumentsContract.isDocumentUri(resolverContext, created)
+                ) throw unverifiedCreate()
+                val newId = DocumentsContract.getDocumentId(created)
+                if (newId in prior.ids) throw unverifiedCreate()
+                val found = child(b, parent, name, cancellation)
+                if (found == null || found.id != newId || found.mime == Document.MIME_TYPE_DIR ||
+                    found.flags and Document.FLAG_SUPPORTS_WRITE == 0
+                ) throw unverifiedCreate()
+                DocumentsContract.buildDocumentUriUsingTree(b.tree, newId)
+            } catch (e: SafCreateNameException) {
+                throw e
+            } catch (_: Exception) {
+                throw unverifiedCreate()
             }
             requireBinding(workspace, token, READ or WRITE)
             cancellation?.throwIfCanceled()
@@ -132,6 +144,22 @@ internal class SafWorkspaceBroker(
     }
 
     private val resolverContext = context.applicationContext
+
+    // Android's file-system provider substitutes FAT-incompatible characters
+    // and shortens names past 255 UTF-8 bytes. Do not make that mutating request.
+    // Other providers may still rewrite names, so verify exact identity afterward.
+    private fun requirePortableCreateName(name: String) {
+        if (name.toByteArray(Charsets.UTF_8).size > 255 ||
+            name.any { it < ' ' || it == '\u007f' || it in "\"*/:<>?\\|" }
+        ) {
+            throw SafCreateNameException("The requested filename may be rewritten; no create was requested")
+        }
+    }
+
+    private fun unverifiedCreate() = SafCreateNameException(
+        "Provider did not confirm an exact new document; no content written. " +
+            "An empty document may remain; check the selected folder.",
+    )
 
     private fun requirePath(segments: List<String>) {
         require(segments.isNotEmpty() && segments.size <= 128)

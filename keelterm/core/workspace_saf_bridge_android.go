@@ -96,8 +96,18 @@ func (b safNative) file(ctx context.Context, key, token, op, path, contents stri
 	v := &safOperation{ctx: ctx, op: op, value: contents, recheck: recheck}
 	safOperations.Store(id, v)
 	defer safOperations.Delete(id)
-	stop := context.AfterFunc(ctx, func() { _, _ = b.call(Obj{"action": "cancel", "id": id}) })
-	defer stop()
+	cancelDone := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(cancelDone)
+		_, _ = b.call(Obj{"action": "cancel", "id": id})
+	})
+	defer func() {
+		// The tracked turn must stay alive until an already-started cancellation
+		// callback returns; the next embedded core may replace the JNI resolver.
+		if !stop() {
+			<-cancelDone
+		}
+	}()
 	_, err := b.call(Obj{"action": op, "workspace": key, "token": token, "path": path, "id": id})
 	if v.err != nil {
 		return v.result, v.err
@@ -148,7 +158,11 @@ func KeelSafUseFD(id *C.char, fd C.int) C.int {
 func KeelSafWorkspaceList() *C.char {
 	bridge.Lock()
 	a := bridge.app
+	stopping := bridge.drained != nil
 	bridge.Unlock()
+	if stopping {
+		return bridgeResult(embeddedStoppingResult())
+	}
 	if a == nil {
 		return bridgeResult(Obj{"error": "embedded core unavailable"})
 	}

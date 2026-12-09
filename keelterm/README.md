@@ -45,5 +45,9 @@ Directory lookups use projected DocumentsContract queries and byte transfers
 use a provider descriptor directly. Read-only grants and providers without
 creation support remain read-only. A provider can refuse a particular name,
 and cancellation or a provider write failure can leave an empty or partial
-new document. There is no automatic import, sync or fallback to native path
-access. Termux standalone is not the APK and does not have this broker.
+new document. Names that Android's file-system provider predictably rewrites
+are rejected before creation. If a provider unexpectedly chooses a different
+name, KeelTerm writes no content and warns that an empty document may remain;
+it does not delete a document whose ownership it cannot verify. There is no
+automatic import, sync or fallback to native path access. Termux standalone is
+not the APK and does not have this broker.

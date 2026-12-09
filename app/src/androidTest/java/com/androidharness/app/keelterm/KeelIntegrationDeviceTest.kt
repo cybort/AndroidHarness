@@ -81,6 +81,9 @@ class KeelIntegrationDeviceTest {
         val dir = File(ctx.cacheDir, "keelterm-tool-test-${UUID.randomUUID()}").apply { mkdirs() }
         val source = File(fixture, "读-${UUID.randomUUID()}.txt").apply { writeText("JNI → Go · 日本語") }
         val destination = File(fixture, "新-${UUID.randomUUID()}.txt")
+        val invalid = "invalid?-${UUID.randomUUID()}.txt"
+        val renamedRequest = "rename-unexpected-${UUID.randomUUID()}.txt"
+        val unexpectedDocument = File(fixture, "provider-$renamedRequest")
         val broker = SafWorkspaceBroker(ctx, { _, _ -> }, { _, _ -> true })
         var workspace: String? = null
         try {
@@ -115,7 +118,7 @@ class KeelIntegrationDeviceTest {
             val config = request("state").getJSONObject("config")
             config.getJSONObject("sandbox").put("fileTools", true)
             config.put("workspaces", org.json.JSONArray().put(
-                JSONObject().put("id", "fixture").put("name", "Fixture").put("root", ctx.cacheDir.canonicalPath),
+                JSONObject().put("id", "fixture").put("name", "Fixture").put("root", ctx.cacheDir.canonicalPath + "/"),
             ))
             assertTrue(request("config", config).getBoolean("ok"))
             val key = JSONObject(NativeCore.safWorkspaces()).getJSONArray("workspaces").getJSONObject(0).getString("key")
@@ -153,12 +156,31 @@ class KeelIntegrationDeviceTest {
             val collision = invoke("workspace_create", destination.name, "must not overwrite")
             assertTrue(collision.getJSONObject("data").getBoolean("error"))
             assertEquals("新しい内容", destination.readText())
+
+            val beforeRewrites = fixture.list().orEmpty().toSet()
+            for (bad in listOf(invalid, "語".repeat(86) + ".txt", "control-\u007F.txt")) {
+                val rejected = invoke("workspace_create", bad, "must not write")
+                assertTrue(rejected.getJSONObject("data").getBoolean("error"))
+                assertTrue(rejected.toString(), rejected.getString("text").contains("no create was requested"))
+            }
+            assertEquals(beforeRewrites, fixture.list().orEmpty().toSet())
+
+            val renamed = invoke("workspace_create", renamedRequest, "must not write")
+            assertTrue(renamed.getJSONObject("data").getBoolean("error"))
+            assertTrue(renamed.toString(), renamed.getString("text").contains("An empty document may remain"))
+            assertFalse(renamed.getString("text").contains(tree.authority!!))
+            assertFalse(File(fixture, renamedRequest).exists())
+            assertTrue("provider chose a different document for this fixture", unexpectedDocument.isFile)
+            assertEquals("the broker must neither write nor delete the returned document", 0L, unexpectedDocument.length())
         } finally {
             runCatching { NativeCore.stop() }
             runCatching { NativeCore.installSaf(null) }
             workspace?.let(broker::clear)
             source.delete()
             destination.delete()
+            File(fixture, invalid).delete()
+            File(fixture, renamedRequest).delete()
+            unexpectedDocument.delete()
             dir.deleteRecursively()
         }
     }

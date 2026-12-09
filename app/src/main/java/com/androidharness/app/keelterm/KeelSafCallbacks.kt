@@ -34,7 +34,10 @@ internal class KeelSafCallbacks(private val broker: SafWorkspaceBroker) {
             JSONObject().put("error", "Folder permission or tool authorization changed")
         } catch (_: android.os.OperationCanceledException) {
             JSONObject().put("error", "Document operation cancelled")
-        } catch (e: IOException) {
+        } catch (e: SafCreateNameException) {
+            // The broker constructs this static message itself; it contains no provider data.
+            JSONObject().put("error", e.message)
+        } catch (_: IOException) {
             // Do not propagate provider-generated messages containing document URIs.
             JSONObject().put("error", "Document unavailable or provider operation failed")
         } catch (_: Exception) {
