@@ -28,3 +28,26 @@ See [shared permission and approval roadmap](core/docs/PERMISSION-ROADMAP.md) fo
 ## Shared core 0.5.3-preview
 
 See [core README](core/README.md) and [identity/session design](core/docs/IDENTITY-SESSION.md). The shared embedded Web GUI includes Identity/Workspace/Session configuration, file/HTTPS/WASI controls, approvals, and global trusted-native execution (`sandbox.trustedNative`, disabled until enabled by the operator). Original AndroidHarness shell/terminal remains separate and unchanged; the upstream native tool registry is not yet unified with the shared Go policy. Build with both `-PkeelWazero=true -PkeelCore=true`.
+
+### Android workspace folders (SAF)
+
+In the embedded KeelTerm workspace, register a named workspace, then open the
+native **Folders** menu and choose a directory for that workspace. Start a
+session with that workspace selected and enable the file tools in KeelTerm.
+Android folder access and KeelTerm's per-tool approvals are separate. Selecting
+a replacement folder requires fresh KeelTerm approval; **Disconnect** removes
+the association for that workspace without revoking package-wide Android
+permission that another workspace or feature may still use.
+
+The broker supports workspace-relative reads and creation of new files up to
+64 KiB, not overwrite, whole-tree export, or a POSIX path for Git and shells.
+Directory lookups use projected DocumentsContract queries and byte transfers
+use a provider descriptor directly. Read-only grants and providers without
+creation support remain read-only. A provider can refuse a particular name,
+and cancellation or a provider write failure can leave an empty or partial
+new document. Names that Android's file-system provider predictably rewrites
+are rejected before creation. If a provider unexpectedly chooses a different
+name, KeelTerm writes no content and warns that an empty document may remain;
+it does not delete a document whose ownership it cannot verify. There is no
+automatic import, sync or fallback to native path access. Termux standalone is
+not the APK and does not have this broker.

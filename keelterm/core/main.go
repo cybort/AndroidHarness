@@ -232,7 +232,7 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 				a.mu.Unlock()
 				sort.Slice(list, func(i, j int) bool { return str(list[i]["updated"]) > str(list[j]["updated"]) })
 				c := a.config()
-				write(w, Obj{"sessions": list, "config": c, "skills": skills(c), "tools": append(toolDefs(c, "gui"), extraToolDefs(c)...), "dataDir": a.dir, "storage": a.db.kind(), "mcpUrl": origin + "/mcp", "permissions": a.permissionList(), "grants": a.grantList(), "sandboxAudit": a.auditList(), "executionBackends": backendStatus()})
+				write(w, Obj{"sessions": list, "config": c, "skills": skills(c), "tools": append(toolDefs(c, "gui"), a.extraToolDefs(c)...), "dataDir": a.dir, "storage": a.db.kind(), "mcpUrl": origin + "/mcp", "permissions": a.permissionList(), "grants": a.grantList(), "sandboxAudit": a.auditList(), "executionBackends": a.backendStatus()})
 			case "session":
 				s, e := a.get(r.URL.Query().Get("id"))
 				if e != nil {
@@ -505,37 +505,68 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 	if !noOpen {
 		go openURL(url)
 	}
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	var handler http.Handler = mux
+	var requests sync.WaitGroup
+	var gate sync.Mutex
+	accepting := true
+	if a.embedded {
+		// Close alone cancels connection contexts but does not wait for handlers.
+		// Do not reopen the same store or change the JNI callback while an old
+		// request can still launch a turn or use the provider.
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gate.Lock()
+			if !accepting {
+				gate.Unlock()
+				http.Error(w, "core stopping", http.StatusServiceUnavailable)
+				return
+			}
+			requests.Add(1)
+			gate.Unlock()
+			defer requests.Done()
+			mux.ServeHTTP(w, r)
+		})
+	}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	if ready != nil {
 		ready(origin)
 	}
 	stop := make(chan struct{})
 	cleanup := make(chan struct{})
-	defer close(stop)
 	go func() {
 		defer close(cleanup)
 		select {
 		case <-ctx.Done():
-			_ = srv.Close()
-			a.mu.Lock()
+		case <-stop:
+		}
+		gate.Lock()
+		accepting = false
+		gate.Unlock()
+		_ = srv.Close()
+		cancelTurns := func() {
 			for _, cancel := range a.running {
 				cancel()
 			}
-			for _, p := range a.peers {
-				p.close()
-			}
-			for _, t := range a.terminals {
-				_ = t.p.Close()
-			}
-			a.mu.Unlock()
-		case <-stop:
 		}
+		a.mu.Lock()
+		cancelTurns()
+		for _, p := range a.peers {
+			p.close()
+		}
+		for _, t := range a.terminals {
+			_ = t.p.Close()
+		}
+		a.mu.Unlock()
+		requests.Wait()
+		// A request admitted before shutdown may have begun its detached turn
+		// after the first sweep. No further requests can begin one now.
+		a.mu.Lock()
+		cancelTurns()
+		a.mu.Unlock()
 	}()
 	e = srv.Serve(ln)
+	close(stop)
+	<-cleanup
 	if errors.Is(e, http.ErrServerClosed) {
-		if ctx.Err() != nil {
-			<-cleanup
-		}
 		return nil
 	}
 	return e

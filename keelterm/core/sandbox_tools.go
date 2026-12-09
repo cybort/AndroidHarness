@@ -7,12 +7,12 @@ import (
 	"time"
 )
 
-func extraToolDefs(c Config) []Obj {
+func (a *App) extraToolDefs(c Config) []Obj {
 	d := []Obj{}
 	schema := func(props Obj, req []any) Obj {
 		return Obj{"type": "object", "properties": props, "required": req, "additionalProperties": false}
 	}
-	if c.Sandbox.FileTools && fileBrokerAvailable() {
+	if c.Sandbox.FileTools && (a.saf != nil || fileBrokerAvailable()) {
 		d = append(d, Obj{"name": "workspace_read", "description": "Read a regular workspace-relative file up to 64 KiB; requires approval", "inputSchema": schema(Obj{"path": Obj{"type": "string"}}, []any{"path"})}, Obj{"name": "workspace_create", "description": "Create a new file, never overwrite, within workspace; requires approval", "inputSchema": schema(Obj{"path": Obj{"type": "string"}, "content": Obj{"type": "string"}}, []any{"path", "content"})})
 	}
 	if c.Sandbox.NetworkTools {
@@ -28,7 +28,7 @@ func (a *App) invokeSandbox(ctx context.Context, s *Session, c Config, name stri
 		return "", policyError("POLICY_DENIED", "tool not authorized for this session/origin")
 	}
 	var def Obj
-	for _, d := range extraToolDefs(c) {
+	for _, d := range a.extraToolDefs(c) {
 		if d["name"] == name {
 			def = d
 			break
@@ -53,6 +53,13 @@ func (a *App) invokeSandbox(ctx context.Context, s *Session, c Config, name stri
 		}
 		return sandboxGET(ctx, u)
 	}
+	content := str(args["content"])
+	if len(content) > 65536 {
+		return "", policyError("REVIEW_CORRECTNESS", "content too large")
+	}
+	if a.saf != nil {
+		return a.invokeSafFile(ctx, s, c, name, str(args["path"]), content, channel)
+	}
 	p, e := canonicalRelative(str(args["path"]))
 	if e != nil {
 		return "", policyError("POLICY_DENIED", e.Error())
@@ -69,10 +76,6 @@ func (a *App) invokeSandbox(ctx context.Context, s *Session, c Config, name stri
 	rootID, e := workspaceRootID(s.Cwd)
 	if e != nil {
 		return "", policyError("SANDBOX_UNAVAILABLE", e.Error())
-	}
-	content := str(args["content"])
-	if len(content) > 65536 {
-		return "", policyError("REVIEW_CORRECTNESS", "content too large")
 	}
 	grantID, e := a.requestPath(ctx, s, c, name, p, channel, rootID, content)
 	if e != nil {
