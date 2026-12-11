@@ -85,3 +85,6 @@ SQLite 构建需要系统头文件与链接库，Windows/macOS/Android 的 SQLit
 
 ## 后续路线图
 [Identity / Workspace / Session](docs/IDENTITY-SESSION.md) · [Permission roadmap](docs/PERMISSION-ROADMAP.md)（GitHub Fork 开发分支中的完整文档）。
+
+## Optional collaboration workstream
+See [collaboration roadmap](docs/COLLABORATION-ROADMAP.md) and [example definition](examples/collaboration/code-review.json). The experimental `collab` package records bounded routing intents and taskboard state; it is not yet a running multi-agent scheduler, persistence or GUI integration. Existing single-session operation is unchanged.

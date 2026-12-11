@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "id": "review-team",
+  "workspaceId": "keelterm",
+  "participants": [
+    {
+      "id": "lead",
+      "sessionId": "replace-with-lead-session",
+      "canCreateTask": true
+    },
+    {
+      "id": "builder",
+      "sessionId": "replace-with-builder-session"
+    },
+    {
+      "id": "reviewer",
+      "sessionId": "replace-with-reviewer-session"
+    }
+  ],
+  "links": [
+    {
+      "from": "lead",
+      "to": "builder",
+      "kinds": [
+        "message",
+        "prompt",
+        "delegate"
+      ],
+      "immediatePrompt": true
+    },
+    {
+      "from": "builder",
+      "to": "lead",
+      "kinds": [
+        "message",
+        "artifact",
+        "handoff"
+      ]
+    },
+    {
+      "from": "lead",
+      "to": "reviewer",
+      "kinds": [
+        "message",
+        "prompt",
+        "delegate"
+      ]
+    },
+    {
+      "from": "reviewer",
+      "to": "lead",
+      "kinds": [
+        "message",
+        "artifact"
+      ]
+    }
+  ],
+  "maxMessages": 128,
+  "maxTasks": 32,
+  "maxPromptIntents": 12
+}
