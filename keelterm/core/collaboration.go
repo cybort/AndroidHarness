@@ -1,0 +1,84 @@
+package main
+
+import (
+ "errors"
+ "os"
+ "path/filepath"
+ "regexp"
+ "sort"
+ "strings"
+ "keelterm/collab"
+)
+
+var roomIDPattern=regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+
+// All methods run under a.mu. The GUI is a trusted human operator, not an
+// agent principal. No agent/MCP access is advertised by C1.
+func(a *App) collaborationDir()string{return filepath.Join(a.dir,"collaboration",filepath.Base(a.store))}
+func(a *App) validateRoomLocked(d collab.Definition)error{
+ if _,e:=collab.New(d);e!=nil{return e}
+ var workspace *Workspace
+ for i:=range a.cfg.Workspaces{if a.cfg.Workspaces[i].ID==d.WorkspaceID{workspace=&a.cfg.Workspaces[i];break}}
+ if workspace==nil{return errors.New("room requires a registered workspace")}
+ root,e:=filepath.EvalSymlinks(workspace.Root);if e!=nil{return e}
+ for _,p:=range d.Participants{
+  s:=a.sessions[p.SessionID];if s==nil{return errors.New("unknown participant session")}
+  ws,id:=workspaceIdentity(s)
+  if ws!=d.WorkspaceID||s.Cwd!=root{return errors.New("participant workspace mismatch")}
+  if id!="default"{found:=false;for _,i:=range a.cfg.Identities{if i.ID==id{found=true;break}};if !found{return errors.New("participant identity revoked")}}
+ }
+ return nil
+}
+func(a *App) openRoomLocked(id string)(*collab.Journal,error){
+ if !roomIDPattern.MatchString(id){return nil,errors.New("invalid room ID")}
+ j,e:=collab.OpenJournal(filepath.Join(a.collaborationDir(),id+".json"));if e!=nil{return nil,e}
+ d:=j.Definition();if d.ID!=id{return nil,errors.New("room identity mismatch")}
+ if e=a.validateRoomLocked(d);e!=nil{return nil,e};return j,nil
+}
+func(a *App) createRoom(d collab.Definition)error{
+ a.mu.Lock();defer a.mu.Unlock()
+ if e:=a.validateRoomLocked(d);e!=nil{return e}
+ dir:=a.collaborationDir();if e:=os.MkdirAll(dir,0700);e!=nil{return e}
+ entries,e:=os.ReadDir(dir);if e!=nil{return e}
+ if len(entries)>=32{return errors.New("room limit exhausted")}
+ _,e=collab.CreateJournal(filepath.Join(dir,d.ID+".json"),d)
+ if e==nil{a.signal()};return e
+}
+func(a *App) roomList()([]Obj,error){
+ a.mu.Lock();defer a.mu.Unlock()
+ entries,e:=os.ReadDir(a.collaborationDir());if errors.Is(e,os.ErrNotExist){return []Obj{},nil};if e!=nil{return nil,e}
+ if len(entries)>32{return nil,errors.New("room directory limit exceeded")}
+ out:=[]Obj{}
+ for _,f:=range entries{
+  if f.IsDir()||!strings.HasSuffix(f.Name(),".json"){continue}
+  id:=strings.TrimSuffix(f.Name(),".json")
+  j,e:=a.openRoomLocked(id)
+  if e!=nil{out=append(out,Obj{"id":id,"available":false,"error":e.Error()});continue}
+  out=append(out,Obj{"id":id,"available":true,"definition":j.Definition()})
+ }
+ sort.Slice(out,func(i,j int)bool{return str(out[i]["id"])<str(out[j]["id"])})
+ return out,nil
+}
+func(a *App) roomView(id,sessionID string,after uint64)(Obj,error){
+ a.mu.Lock();defer a.mu.Unlock()
+ j,e:=a.openRoomLocked(id);if e!=nil{return nil,e}
+ p,e:=roomParticipant(j.Definition(),sessionID);if e!=nil{return nil,e}
+ in,e:=j.Inbox(p,after,128);if e!=nil{return nil,e}
+ tasks,e:=j.Tasks(p);if e!=nil{return nil,e}
+ return Obj{"participant":p,"definition":j.Definition(),"inbox":in,"tasks":tasks},nil
+}
+func roomParticipant(d collab.Definition,sessionID string)(string,error){
+ for _,p:=range d.Participants{if p.SessionID==sessionID{return p.ID,nil}}
+ return "",errors.New("session is not a room participant")
+}
+func(a *App) roomOperation(id,sessionID string,o collab.Operation)(any,error){
+ a.mu.Lock();defer a.mu.Unlock()
+ j,e:=a.openRoomLocked(id);if e!=nil{return nil,e}
+ p,e:=roomParticipant(j.Definition(),sessionID);if e!=nil{return nil,e}
+ if o.Caller!=""{return nil,errors.New("caller is derived from session")}
+ o.Caller=p
+ // C1 is a manual inbox/taskboard. Immediate intents are not executable yet.
+ // Reject them at the host boundary rather than silently pretending to dispatch.
+ if o.Message!=nil&&o.Message.Delivery==collab.Immediate{return nil,errors.New("immediate scheduling is not implemented")}
+ v,e:=j.Execute(o);if e==nil{a.signal()};return v,e
+}

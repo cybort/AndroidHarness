@@ -1,0 +1,44 @@
+'use strict';
+// Manual operator UI only. Message text is rendered as text, never HTML.
+// A queued prompt is not a user message and is never auto-submitted in C1.
+$('collaboration').onclick=async()=>{
+ try{
+  const rooms=await api('collaboration/rooms');
+  let chosen=select([['','选择协作房间'],...rooms.filter(r=>r.available).map(r=>[r.id,r.id])]);
+  dialog('协作 · Rooms / Inbox',async()=>{if(!chosen.value)throw Error('请选择房间');await openCollaboration(chosen.value);return false});
+  label('房间',chosen);
+  for(const r of rooms.filter(r=>!r.available))$('dialogBody').append(el('p',r.id+' · 已停用：'+r.error));
+  $('dialogBody').append(btn('新建房间 JSON',()=>newCollaboration()));
+ }catch(e){toast(e.message)}
+};
+function newCollaboration(){
+ let editor;
+ dialog('新建协作房间',async()=>{await api('collaboration/create',JSON.parse(editor.value));toast('房间已创建')});
+ const ws=session?.profile?.workspace?.id||'';
+ const members=(state?.sessions||[]).filter(s=>s.workspaceId===ws&&ws).slice(0,4);
+ const participants=members.map((s,i)=>({id:'agent'+(i+1),sessionId:s.id,canCreateTask:i===0}));
+ const links=participants.slice(1).flatMap(p=>[{from:participants[0].id,to:p.id,kinds:['message','prompt']},{from:p.id,to:participants[0].id,kinds:['message']}]);
+ $('dialogBody').append(el('p','参与者必须绑定同一已注册工作区中的实际会话。配置仅由用户保存。'));
+ editor=label('房间定义',area(JSON.stringify({version:1,id:'room-'+Date.now(),workspaceId:ws,participants,links,maxMessages:128,maxTasks:32,maxPromptIntents:12},null,2),18));
+}
+async function openCollaboration(room,after=0){
+ const sid=current;
+ if(!sid)throw Error('请先选择参与者会话');
+ const v=await api('collaboration/view?room='+encodeURIComponent(room)+'&session='+encodeURIComponent(sid)+'&after='+after);
+ const submit=async(operation)=>{try{await api('collaboration/operation',{room,session:sid,operation});await openCollaboration(room,after)}catch(e){toast(e.message)}};
+ let to,kind,body;
+ dialog('协作 · '+room+' / '+v.participant,async()=>{await api('collaboration/operation',{room,session:sid,operation:{kind:'send',message:{id:crypto.randomUUID(),to:to.value,kind:kind.value,delivery:'queued',content:body.value}}});await openCollaboration(room,after);return false});
+ $('submit').textContent='记录消息';
+ $('dialogBody').append(el('p','当前为手动协作预览：消息仅写入 Inbox，Prompt 不会自动触发推理。'));
+ const routes=v.definition.links.filter(l=>l.from===v.participant);
+ to=label('接收者',select(routes.map(l=>[l.to,l.to])));
+ kind=label('类型',select([]));
+ function kinds(){kind.replaceChildren(...select((routes.find(l=>l.to===to.value)?.kinds||[]).map(k=>[k,k])).children)}
+ to.onchange=kinds;kinds();body=label('消息',area('',4));
+ $('dialogBody').append(el('h3','Inbox'));
+ for(const m of v.inbox){let d=el('div');d.append(el('b',m.from+' · '+m.kind+' · #'+m.sequence),el('pre',m.content));if(m.kind==='prompt')d.append(btn('复制到输入框（不发送）',()=>{if(current!==sid){toast('当前会话已切换');return} $('prompt').value='[来自协作参与者 '+m.from+' 的请求，用户需确认]\\n'+m.content;$('modal').close()}));$('dialogBody').append(d)}
+ if(v.inbox.length===128)$('dialogBody').append(btn('下一页',()=>openCollaboration(room,v.inbox.at(-1).sequence).catch(e=>toast(e.message))));
+ $('dialogBody').append(el('h3','Taskboard'));
+ for(const t of v.tasks){let d=el('div');d.append(el('b',t.title+' · '+t.state),el('p',t.id+' · '+(t.owner||'未认领')+' · rev '+t.revision));if(t.result)d.append(el('pre',t.result));if(t.state==='ready'&&t.eligible.includes(v.participant))d.append(btn('认领',()=>submit({kind:'claim',taskId:t.id,revision:t.revision})));if(t.state==='claimed'&&t.owner===v.participant){let result=area('',2);d.append(result,btn('完成（自报）',()=>submit({kind:'finish',taskId:t.id,revision:t.revision,success:true,result:result.value})),btn('失败',()=>submit({kind:'finish',taskId:t.id,revision:t.revision,success:false,result:result.value})))}$('dialogBody').append(d)}
+ if(v.definition.participants.find(p=>p.id===v.participant)?.canCreateTask){$('dialogBody').append(btn('新建任务',()=>{let editor;dialog('新建任务',async()=>{await api('collaboration/operation',{room,session:sid,operation:{kind:'create',task:JSON.parse(editor.value)}});await openCollaboration(room,after);return false});editor=label('任务定义',area(JSON.stringify({id:'task-'+Date.now(),title:'',eligible:[v.participant],dependsOn:[]},null,2),8))}))}
+}

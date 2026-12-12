@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"keelterm/collab"
+	"strconv"
 	"embed"
 	"encoding/base64"
 	"encoding/json"
@@ -214,6 +216,10 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		path := strings.TrimPrefix(r.URL.Path, "/api/")
 		if r.Method == "GET" {
 			switch path {
+			case "collaboration/rooms":
+				v,e:=a.roomList();if e!=nil{fail(w,e);return};write(w,v)
+			case "collaboration/view":
+				after,e:=strconv.ParseUint(r.URL.Query().Get("after"),10,64);if e!=nil&&r.URL.Query().Get("after")!=""{fail(w,e);return};v,e:=a.roomView(r.URL.Query().Get("room"),r.URL.Query().Get("session"),after);if e!=nil{fail(w,e);return};write(w,v)
 			case "terminal/output":
 				a.terminalOutput(w, r)
 			case "events":
@@ -276,6 +282,10 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		}
 		id := str(p["id"])
 		switch path {
+		case "collaboration/create":
+			b,_:=json.Marshal(p);var d collab.Definition;if e:=json.Unmarshal(b,&d);e!=nil{fail(w,e);return};if e:=a.createRoom(d);e!=nil{fail(w,e);return};write(w,Obj{"ok":true})
+		case "collaboration/operation":
+			b,_:=json.Marshal(p["operation"]);var o collab.Operation;if e:=json.Unmarshal(b,&o);e!=nil{fail(w,e);return};v,e:=a.roomOperation(str(p["room"]),str(p["session"]),o);if e!=nil{fail(w,e);return};write(w,v)
 		case "mcp/operation":
 			v, e := a.mcpOperation(r.Context(), p)
 			if e != nil {

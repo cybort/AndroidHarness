@@ -1,0 +1,128 @@
+package collab
+
+import (
+ "encoding/json"
+ "errors"
+ "fmt"
+ "io"
+ "os"
+ "path/filepath"
+ "sync"
+)
+
+const maxJournalBytes = 16 << 20
+
+// Operation is a host-authenticated intent. Journal replay uses precisely
+// the same validators as live mutations. It never schedules a model turn.
+type Operation struct {
+ Caller string `json:"caller"`
+ Kind string `json:"kind"`
+ Message *Request `json:"message,omitempty"`
+ Task *TaskSpec `json:"task,omitempty"`
+ TaskID string `json:"taskId,omitempty"`
+ Revision uint64 `json:"revision,omitempty"`
+ Success bool `json:"success,omitempty"`
+ Result string `json:"result,omitempty"`
+}
+type JournalData struct {
+ Definition Definition `json:"definition"`
+ Operations []Operation `json:"operations"`
+}
+type Journal struct {
+ mu sync.Mutex
+ path string
+ data JournalData
+ room *Room
+ closed bool
+}
+func deepCopy[T any](v T)(T,error){
+ var out T
+ b,e:=json.Marshal(v);if e!=nil{return out,e}
+ e=json.Unmarshal(b,&out);return out,e
+}
+func replay(d JournalData)(*Room,error){
+ r,e:=New(d.Definition);if e!=nil{return nil,e}
+ if len(d.Operations)>d.Definition.MaxMessages+d.Definition.MaxTasks*3{return nil,errors.New("journal operation limit exceeded")}
+ for i,o:=range d.Operations{if _,e=apply(r,o);e!=nil{return nil,fmt.Errorf("journal operation %d: %w",i,e)}}
+ return r,nil
+}
+func apply(r *Room,o Operation)(any,error){
+ switch o.Kind{
+ case "send":
+  if o.Message==nil||o.Task!=nil||o.TaskID!=""||o.Revision!=0||o.Success||o.Result!=""{return nil,errors.New("invalid send operation")}
+  return r.Send(o.Caller,*o.Message)
+ case "create":
+  if o.Task==nil||o.Message!=nil||o.TaskID!=""||o.Revision!=0||o.Success||o.Result!=""{return nil,errors.New("invalid create operation")}
+  return r.CreateTask(o.Caller,*o.Task)
+ case "claim":
+  if o.Message!=nil||o.Task!=nil||o.Success||o.Result!=""{return nil,errors.New("invalid claim operation")}
+  return r.Claim(o.Caller,o.TaskID,o.Revision)
+ case "finish":
+  if o.Message!=nil||o.Task!=nil{return nil,errors.New("invalid finish operation")}
+  return r.Finish(o.Caller,o.TaskID,o.Revision,o.Success,o.Result)
+ default:return nil,errors.New("unknown journal operation")
+ }
+}
+// A bounded, atomic snapshot of the journal. No multi-process writer support.
+// Write failures leave the old in-memory state intact. A rename is the commit
+// point; no external side effects occur as part of this transaction.
+func saveJournal(path string,d JournalData)error{
+ b,e:=json.Marshal(d);if e!=nil{return e}
+ if len(b)>maxJournalBytes{return errors.New("room storage budget exhausted")}
+ f,e:=os.CreateTemp(filepath.Dir(path),".room-");if e!=nil{return e}
+ defer os.Remove(f.Name())
+ if _,e=f.Write(b);e==nil{e=f.Sync()}
+ ce:=f.Close();if e!=nil{return e};if ce!=nil{return ce}
+ return os.Rename(f.Name(),path)
+}
+func CreateJournal(path string,d Definition)(*Journal,error){
+ if _,e:=os.Lstat(path);!errors.Is(e,os.ErrNotExist){if e!=nil{return nil,e};return nil,errors.New("room already exists")}
+ copy,e:=deepCopy(d);if e!=nil{return nil,e}
+ data:=JournalData{Definition:copy,Operations:[]Operation{}}
+ r,e:=replay(data);if e!=nil{return nil,e}
+ if e=saveJournal(path,data);e!=nil{return nil,e}
+ return &Journal{path:path,data:data,room:r},nil
+}
+func OpenJournal(path string)(*Journal,error){
+ f,e:=os.Open(path);if e!=nil{return nil,e};defer f.Close()
+ b,e:=io.ReadAll(io.LimitReader(f,maxJournalBytes+1));if e!=nil{return nil,e}
+ if len(b)>maxJournalBytes{return nil,errors.New("journal too large")}
+ var d JournalData
+ if e=json.Unmarshal(b,&d);e!=nil{return nil,e}
+ r,e:=replay(d);if e!=nil{return nil,e}
+ return &Journal{path:path,data:d,room:r},nil
+}
+func(j *Journal)Definition()Definition{
+ j.mu.Lock();defer j.mu.Unlock()
+ d,_:=deepCopy(j.data.Definition);return d
+}
+func(j *Journal)Execute(o Operation)(any,error){
+ j.mu.Lock();defer j.mu.Unlock()
+ if j.closed{return nil,errors.New("room closed")}
+ // Replay into a new room first; commit state only after durable write.
+ // Bounded O(n) per mutation is intentional for the small C1 preview.
+ r,e:=replay(j.data);if e!=nil{return nil,e}
+ o,e=deepCopy(o);if e!=nil{return nil,e}
+ oldCount:=len(r.messages)
+ v,e:=apply(r,o);if e!=nil{return nil,e}
+ if o.Kind=="send"&&len(r.messages)==oldCount{return v,nil}
+ d:=JournalData{Definition:j.data.Definition,Operations:append(append([]Operation(nil),j.data.Operations...),o)}
+ if e=saveJournal(j.path,d);e!=nil{return nil,e}
+ j.data=d;j.room=r;return v,nil
+}
+func(j *Journal)Inbox(caller string,after uint64,limit int)([]Envelope,error){
+ j.mu.Lock();defer j.mu.Unlock()
+ if j.closed{return nil,errors.New("room closed")}
+ return j.room.Inbox(caller,after,limit)
+}
+func(j *Journal)Tasks(caller string)([]Task,error){
+ j.mu.Lock();defer j.mu.Unlock()
+ if j.closed{return nil,errors.New("room closed")}
+ if !j.room.member(caller){return nil,errors.New("invalid participant")}
+ out:=[]Task{}
+ // Creation order is stable, no map iteration in the UI.
+ for _,o:=range j.data.Operations{
+  if o.Kind=="create"{t,e:=j.room.Task(caller,o.Task.ID);if e==nil{out=append(out,t)}}
+ }
+ return out,nil
+}
