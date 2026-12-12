@@ -98,6 +98,8 @@ func (a *App) saveConfigLocked(c Config) error {
 	changed := c.PolicyRevision != a.cfg.PolicyRevision
 	a.cfg = c
 	if changed {
+		a.collabPending=nil
+		if a.collabWorkflow!=nil{a.collabWorkflow.Cancel()}
 		for _, cancel := range a.running {
 			cancel()
 		}

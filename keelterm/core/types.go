@@ -121,6 +121,9 @@ type Session struct {
 }
 type App struct {
 	collabActive map[string]collabJob
+	collabPending []pendingCollab
+	collabWorkflow *workflowJob
+	collabStopping bool
 
 	audit       []SandboxAudit
 	grants      map[string]PathGrant
@@ -296,6 +299,7 @@ func (a *App) begin(id string) (context.Context, error) {
 	return ctx, nil
 }
 func (a *App) end(id string) {
+	defer a.kickCollab()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if f := a.running[id]; f != nil {

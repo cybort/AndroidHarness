@@ -68,7 +68,8 @@ func(a *App) roomView(id,sessionID string,after uint64)(Obj,error){
  tasks,e:=j.Tasks(p);if e!=nil{return nil,e}
  runs,e:=j.Runs(p);if e!=nil{return nil,e}
  handoffs,e:=j.Handoffs(p);if e!=nil{return nil,e}
- return Obj{"participant":p,"definition":j.Definition(),"inbox":in,"tasks":tasks,"runs":runs,"handoffs":handoffs},nil
+ workflows,e:=j.WorkflowRuns(p);if e!=nil{return nil,e}
+ return Obj{"participant":p,"definition":j.Definition(),"inbox":in,"tasks":tasks,"runs":runs,"handoffs":handoffs,"workflowRuns":workflows},nil
 }
 func roomParticipant(d collab.Definition,sessionID string)(string,error){
  for _,p:=range d.Participants{if p.SessionID==sessionID{return p.ID,nil}}
@@ -91,8 +92,11 @@ func(a *App) roomOperationOrigin(id,sessionID string,o collab.Operation,origin s
  o.Caller=p
  if o.At!=0||o.RunState!=""{return nil,errors.New("host-owned operation fields")}
  switch o.Kind{
+ case "workflow":return a.startWorkflowLocked(j,p,sessionID,origin,o)
+ case "cancel_workflow":
+  if w:=a.collabWorkflow;w!=nil&&w.Room==id&&w.ID==o.TaskID&&w.Caller==p{w.Cancel();return Obj{"state":"cancelling"},nil};return nil,errors.New("no active authorized workflow")
  case "dispatch":
-  if origin!="gui"{return nil,errors.New("queued dispatch requires operator confirmation")}
+  if origin!="gui"{return nil,errors.New("queued dispatch requires operator confirmation")};if a.collabWorkflow!=nil{return nil,errCollabBusy}
   return a.startCollabLocked(j,p,o.TaskID)
  case "cancel_run":
   m,e:=j.MessageFor(p,o.TaskID);if e!=nil{return nil,e}
@@ -110,7 +114,9 @@ func(a *App) roomOperationOrigin(id,sessionID string,o collab.Operation,origin s
  if o.Kind=="send"&&o.Message!=nil&&o.Message.Delivery==collab.Immediate{
   // Recording precedes reservation. A busy target or a duplicate delivery
   // remains in the mailbox; do not silently overwrite or replay a run.
-  run,e:=a.startCollabLocked(j,p,o.Message.ID)
+  var run collab.RunRecord
+  if a.collabWorkflow!=nil{e=errCollabBusy}else{run,e=a.startCollabLocked(j,p,o.Message.ID)}
+  if errors.Is(e,errCollabBusy){a.enqueueCollabLocked(pendingCollab{Room:id,Session:sessionID,Message:o.Message.ID,Origin:origin,Policy:a.cfg.PolicyRevision,Expires:time.Now().Add(5*time.Minute)})}
   if e!=nil{return Obj{"message":v,"dispatch":"queued_or_already_reserved","reason":e.Error()},nil}
   return Obj{"message":v,"run":run},nil
  }

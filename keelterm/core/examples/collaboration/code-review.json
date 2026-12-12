@@ -6,7 +6,8 @@
     {
       "id": "lead",
       "sessionId": "replace-with-lead-session",
-      "canCreateTask": true
+      "canCreateTask": true,
+      "allowAgentTools": true
     },
     {
       "id": "builder",
@@ -44,7 +45,8 @@
         "message",
         "prompt",
         "delegate"
-      ]
+      ],
+      "immediatePrompt": true
     },
     {
       "from": "reviewer",
@@ -57,5 +59,26 @@
   ],
   "maxMessages": 128,
   "maxTasks": 32,
-  "maxPromptIntents": 12
+  "maxPromptIntents": 12,
+  "workflows": [
+    {
+      "id": "build-review",
+      "initiator": "lead",
+      "nodes": [
+        {
+          "id": "plan",
+          "to": "builder",
+          "prompt": "Propose a bounded implementation plan; do not claim tool execution."
+        },
+        {
+          "id": "review",
+          "to": "reviewer",
+          "prompt": "Review the proposed plan; identify defects.",
+          "dependsOn": [
+            "plan"
+          ]
+        }
+      ]
+    }
+  ]
 }

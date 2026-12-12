@@ -18,25 +18,27 @@ import (
 type collabJob struct {
  Room,Message,Session,Recipient string
  Policy uint64
+ Done chan struct{}
 }
 // Called with a.mu held. Reservation and Busy state are serialized with the
 // existing session lifecycle. Reserved records are never replayed on restart.
 func(a *App) startCollabLocked(j *collab.Journal,caller,id string)(collab.RunRecord,error){
+ if a.collabStopping{return collab.RunRecord{},errors.New("collaboration stopping")}
  m,e:=j.MessageFor(caller,id);if e!=nil{return collab.RunRecord{},e}
  d:=j.Definition()
  target:=""
  for _,p:=range d.Participants{if p.ID==m.To{target=p.SessionID;break}}
  s:=a.sessions[target]
  if s==nil||s.Agent!="local"{return collab.RunRecord{},errors.New("automatic dispatch supports local inference only; external ACP requires explicit operator action")}
- if s.Busy{return collab.RunRecord{},errors.New("target busy; request remains queued")}
+ if s.Busy{return collab.RunRecord{},errCollabBusy}
  // The shared endpoint budget is deliberately conservative: one collaboration
  // inference at a time per App. Existing ordinary user turns remain independent.
- if len(a.collabActive)>0{return collab.RunRecord{},errors.New("collaboration inference budget busy; request remains queued")}
+ if len(a.collabActive)>0{return collab.RunRecord{},errCollabBusy}
  v,e:=j.Execute(collab.Operation{Caller:caller,Kind:"reserve",TaskID:id});if e!=nil{return collab.RunRecord{},e}
  ctx,cancel:=context.WithTimeout(context.Background(),3*time.Minute)
  s.Busy=true;a.running[target]=cancel
  if a.collabActive==nil{a.collabActive=map[string]collabJob{}}
- job:=collabJob{Room:d.ID,Message:id,Session:target,Recipient:m.To,Policy:a.cfg.PolicyRevision}
+ job:=collabJob{Room:d.ID,Message:id,Session:target,Recipient:m.To,Policy:a.cfg.PolicyRevision,Done:make(chan struct{})}
  a.collabActive[target]=job
  snapshot,c:=clone(s),clone(a.cfg)
  a.signal()
@@ -44,6 +46,7 @@ func(a *App) startCollabLocked(j *collab.Journal,caller,id string)(collab.RunRec
  return v.(collab.RunRecord),nil
 }
 func(a *App) executeCollab(ctx context.Context,job collabJob,s *Session,c Config,m collab.Envelope){
+ defer close(job.Done)
  defer a.end(s.ID)
  result,state:="","failed"
  // Never append the other agent's input as a human message to target history.

@@ -528,6 +528,9 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		case <-ctx.Done():
 			_ = srv.Close()
 			a.mu.Lock()
+			a.collabStopping=true
+			a.collabPending=nil
+			if a.collabWorkflow!=nil{a.collabWorkflow.Cancel()}
 			for _, cancel := range a.running {
 				cancel()
 			}

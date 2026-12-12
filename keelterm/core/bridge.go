@@ -90,6 +90,7 @@ func KeelStop() *C.char {
 	for time.Now().Before(deadline) {
 		a.mu.Lock()
 		n := len(a.running)
+		if a.collabWorkflow!=nil{n++}
 		a.mu.Unlock()
 		if n == 0 {
 			bridge.app = nil

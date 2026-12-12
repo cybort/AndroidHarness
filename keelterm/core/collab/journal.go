@@ -25,6 +25,7 @@ type Operation struct {
  Result string `json:"result,omitempty"`
  RunState string `json:"runState,omitempty"`
  At int64 `json:"at,omitempty"`
+ WorkflowID string `json:"workflowId,omitempty"`
 }
 type JournalData struct {
  Definition Definition `json:"definition"`
@@ -44,12 +45,16 @@ func deepCopy[T any](v T)(T,error){
 }
 func replay(d JournalData)(*Room,error){
  r,e:=New(d.Definition);if e!=nil{return nil,e}
- if len(d.Operations)>d.Definition.MaxMessages*4+d.Definition.MaxTasks*32{return nil,errors.New("journal operation limit exceeded")}
+ if len(d.Operations)>d.Definition.MaxMessages*4+d.Definition.MaxTasks*32+64{return nil,errors.New("journal operation limit exceeded")}
  for i,o:=range d.Operations{if _,e=apply(r,o);e!=nil{return nil,fmt.Errorf("journal operation %d: %w",i,e)}}
  return r,nil
 }
 func apply(r *Room,o Operation)(any,error){
  switch o.Kind{
+ case "workflow_start":
+  if o.Message!=nil||o.Task!=nil||o.Revision!=0||o.RunState!=""||o.Success||o.At!=0{return nil,errors.New("invalid workflow start")};return r.WorkflowStart(o)
+ case "workflow_finish":
+  if o.Message!=nil||o.Task!=nil||o.Revision!=0||o.WorkflowID!=""||o.Success||o.At!=0{return nil,errors.New("invalid workflow finish")};return r.WorkflowFinish(o)
  case "claim_lease","renew","finish_at","release","expire","cancel_task","requeue":
   if o.Message!=nil||o.Task!=nil||o.RunState!=""{return nil,errors.New("invalid task transition")};return r.LeaseAction(o)
  case "handoff_accept","handoff_reject":
@@ -117,6 +122,7 @@ func(j *Journal)Execute(o Operation)(any,error){
  v,e:=apply(r,o);if e!=nil{return nil,e}
  if o.Kind=="send"&&len(r.messages)==oldCount{return v,nil}
  d:=JournalData{Definition:j.data.Definition,Operations:append(append([]Operation(nil),j.data.Operations...),o)}
+ if len(d.Operations)>d.Definition.MaxMessages*4+d.Definition.MaxTasks*32+64{return nil,errors.New("journal operation limit exhausted")}
  if e=saveJournal(j.path,d);e!=nil{return nil,e}
  j.data=d;j.room=r;return v,nil
 }
@@ -146,4 +152,15 @@ func(j *Journal)MessageFor(caller,id string)(Envelope,error){
 
 func(j *Journal)Handoffs(caller string)([]HandoffRecord,error){
  j.mu.Lock();defer j.mu.Unlock();return j.room.Handoffs(caller)
+}
+
+func(j *Journal)Plan(caller,id string)(Workflow,error){
+ j.mu.Lock();defer j.mu.Unlock();return j.room.Plan(caller,id)
+}
+func(j *Journal)WorkflowRuns(caller string)([]WorkflowRun,error){
+ j.mu.Lock();defer j.mu.Unlock()
+ out:=[]WorkflowRun{}
+ for _,o:=range j.data.Operations{if o.Kind=="workflow_start"&&o.Caller==caller{out=append(out,j.room.workflowRuns[o.TaskID])}}
+ if !j.room.member(caller){return nil,errors.New("invalid participant")}
+ return out,nil
 }

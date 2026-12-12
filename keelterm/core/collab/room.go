@@ -46,6 +46,7 @@ type Definition struct {
  MaxMessages int `json:"maxMessages"`
  MaxTasks int `json:"maxTasks"`
  MaxPromptIntents int `json:"maxPromptIntents"`
+ Workflows []Workflow `json:"workflows,omitempty"`
 }
 type Request struct {
  ID string `json:"id"`
@@ -96,6 +97,8 @@ type Room struct {
  tasks map[string]Task
  runs map[string]RunRecord
  handoffs map[string]HandoffRecord
+ workflows map[string]Workflow
+ workflowRuns map[string]WorkflowRun
  promptIntents int
  sequence uint64
 }
@@ -116,7 +119,7 @@ func New(d Definition)(*Room,error){
  if len(d.Participants)<1||len(d.Participants)>32||len(d.Links)>992||
  d.MaxMessages<1||d.MaxMessages>4096||d.MaxTasks<1||d.MaxTasks>512||
  d.MaxPromptIntents<0||d.MaxPromptIntents>d.MaxMessages{return nil,errors.New("invalid collaboration limits")}
- r:=&Room{definition:d,members:map[string]Participant{},links:map[[2]string]Link{},byID:map[string]Envelope{},tasks:map[string]Task{},runs:map[string]RunRecord{},handoffs:map[string]HandoffRecord{}}
+ r:=&Room{definition:d,members:map[string]Participant{},links:map[[2]string]Link{},byID:map[string]Envelope{},tasks:map[string]Task{},runs:map[string]RunRecord{},handoffs:map[string]HandoffRecord{},workflows:map[string]Workflow{},workflowRuns:map[string]WorkflowRun{}}
  seenSessions:=map[string]bool{}
  for _,p:=range d.Participants{
   if !validID(p.ID)||!validID(p.SessionID)||seenSessions[p.SessionID]{return nil,errors.New("invalid or duplicate participant session")}
@@ -132,6 +135,8 @@ func New(d Definition)(*Room,error){
   if e.ImmediatePrompt&&!seen[Prompt]&&!seen[Delegate]{return nil,errors.New("immediate requires prompt link")}
   e.Kinds=append([]Kind(nil),e.Kinds...);r.links[key]=e
  }
+ if len(d.Workflows)>16{return nil,errors.New("too many workflows")}
+ for _,w:=range d.Workflows{if _,ok:=r.workflows[w.ID];ok{return nil,errors.New("duplicate workflow")};plan,e:=r.validateWorkflow(w);if e!=nil{return nil,e};r.workflows[w.ID]=plan}
  return r,nil
 }
 func(r *Room)member(id string)bool{_,ok:=r.members[id];return ok}
