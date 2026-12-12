@@ -422,6 +422,8 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 			}
 			go func() { defer a.end(id); _ = a.run(ctx, id, prompt) }()
 			write(w, Obj{"ok": true})
+		case "sandbox/probe":
+			write(w, Obj{"status": probeLinuxLaunch(r.Context())})
 		case "grants/revoke":
 			if e := a.revokeGrant(id); e != nil {
 				fail(w, e)

@@ -126,3 +126,39 @@ func TestFileShadowNeverApproves(t *testing.T) {
 		return
 	}
 }
+
+func TestWorkflowCancellationReservation(t *testing.T) {
+	if peerStopError(Obj{"stopReason": "max_tokens"}) != errTokenLimit || peerStopError(Obj{"stopReason": "end_turn"}) != nil {
+		t.Fatal("peer cutoff")
+	}
+	a := appTest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	active := make(chan struct{})
+	a.running["worker"] = cancel
+	a.collabActive = map[string]collabJob{"worker": {Done: active}}
+	a.cancelWorkflowNode("worker", make(chan struct{}))
+	if ctx.Err() != nil {
+		t.Fatal("stopped a new reservation")
+	}
+	a.cancelWorkflowNode("worker", active)
+	if ctx.Err() == nil {
+		t.Fatal("did not stop owned reservation")
+	}
+}
+func TestLaunchProbe(t *testing.T) {
+	status := probeLinuxLaunch(context.Background())
+	t.Log(status)
+	if !linuxSandboxAvailable() {
+		if status != "unsupported" {
+			t.Fatal(status)
+		}
+		return
+	}
+	if status != "failed" && status != "started" {
+		t.Fatal(status)
+	}
+	if os.Getenv("KEEL_REQUIRE_BWRAP") == "1" && status != "started" {
+		t.Fatal(status)
+	}
+}

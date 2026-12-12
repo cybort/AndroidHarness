@@ -360,7 +360,10 @@ func (a *App) remote(ctx context.Context, s *Session, prompt string) error {
 	} // v1 prompt remains pending until stop reason; cancel explicitly then wait briefly.
 	done := make(chan error, 1)
 	go func() {
-		_, e := p.call(context.Background(), "session/prompt", Obj{"sessionId": p.remoteID, "prompt": []Obj{{"type": "text", "text": text}}})
+		response, e := p.call(context.Background(), "session/prompt", Obj{"sessionId": p.remoteID, "prompt": []Obj{{"type": "text", "text": text}}})
+		if e == nil {
+			e = peerStopError(response)
+		}
 		done <- e
 	}()
 	select {

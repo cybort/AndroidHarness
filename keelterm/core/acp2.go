@@ -384,14 +384,7 @@ drained:
 	acked := false
 	for {
 		if acked && final != nil {
-			switch str(final["stopReason"]) {
-			case "error":
-				return fmt.Errorf("ACP turn error: %v", final["error"])
-			case "cancelled":
-				return context.Canceled
-			default:
-				return nil
-			}
+			return peerStopError(final)
 		}
 		select {
 		case e := <-ack:
@@ -432,4 +425,18 @@ drained:
 			}
 		}
 	}
+}
+
+func peerStopError(final Obj) error {
+	switch str(final["stopReason"]) {
+	case "max_tokens":
+		return errTokenLimit
+	case "cancelled":
+		return context.Canceled
+	case "error":
+		return fmt.Errorf("ACP turn error: %v", final["error"])
+	case "refusal", "max_turn_requests":
+		return fmt.Errorf("ACP turn stopped: %s", str(final["stopReason"]))
+	}
+	return nil
 }
