@@ -171,9 +171,17 @@ Code checkpoint `eb17fd0`: local profiles and immutable session snapshots, defau
 
 See [Collaboration roadmap](COLLABORATION-ROADMAP.md). User requested customizable agent interaction, not a mandatory agent management platform. C0-C4 workstream builds on the identity/workspace/session model and scoped tool sandbox; existing 0.5.4 and 0.6 reviewer priorities remain intact. Coordination messages never confer user authority; no automatic native execution fallback. The initial standalone package is not wired to the runtime or GUI.
 
-### Shadow preview and migration
+### Incremental reviewer preview and migration
 
-Enable sandbox.shadowReview in the shared permissions UI for optional metadata classification of interactive file approvals, including SAF and snapshots. Only the global model at an HTTP numeric loopback address is supported. No credentials, paths, file data, user history or tools are sent. A request-specific digest, ID, operation and byte count go to the local endpoint. One in-flight review per process, 8-second timeout, 16 KiB response. The pending card shows categorical labels and a separate advisory. Failure or busy leaves manual approval unchanged. No evidence means no explicit yes/no, and no shadow outcome grants or denies access. Full evidence, appeals, evaluation and platform isolation gates remain open.
+Enable sandbox.shadowReview in the shared permissions UI for local file review. This sends the relative path, operation, size, opaque request binding and new user/assistant messages (including current assistant text and proposed tool names) to the configured global numeric HTTP loopback model. No API key, system messages, reasoning fields, raw tool arguments or tool results are included. Text may still contain private data. Common credential patterns are suppressed, without guaranteed secret detection. Only use a trusted local endpoint. One in-flight review per process, 8-second timeout, 16 KiB response. Only a valid, still-pending classification advances the per-session cursor. A fork, takeover or cursor mismatch starts a fresh window. Max 64 messages / 32 KiB, with manual approval on truncation or redaction.
+
+With no rules this is shadow-only. Example sandbox.reviewRules entry for one file (illustrative thresholds, not calibrated):
+
+~~~json
+[{"workspace":"project","identity":"default","operation":"workspace_read","path":"docs/a.md","minimum":{"safety":0.99,"explicitAuthorization":0.98,"correctness":0.97}}]
+~~~
+
+Rules predelegate one-use decisions on matching brokered workspace_read or workspace_create calls for this registered workspace and identity. A matching local model request must cite the current GUI user's message naming the exact relative path. Low risk, explicitly_yes and correct must each independently meet the configured confidence floor. No aggregate or reviewer-issued permission. A later request without fresh user evidence remains manual. Labels are fallible, especially on negation and ambiguous intent. The harness validates provenance and path, not natural-language meaning. No reusable grant, execution backend change or read-to-write escalation. Existing grants and deterministic denials run first. No automated approval for ACP, MCP, snapshots, shell, network or collaboration messages. Audit logs separate classification and policy from execution. Appeals and real-model calibration are outstanding.
 
 Model aliases containing underscores in either MCP component now use mcp-<server byte length>_<server>_<tool>. Update explicit identity allowlists after checking server and tool. Ambiguous legacy names are never automatically reassigned. Plain pairs keep mcp_server_tool. The 64-byte limit remains. Native commands with a nonempty shellAllow must use a supported POSIX shell name. Global trusted native without shellAllow retains its existing behavior.
 

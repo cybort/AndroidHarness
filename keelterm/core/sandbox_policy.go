@@ -15,13 +15,14 @@ import (
 // Policy v1 is deliberately small. Native host execution is a separately
 // declared trust boundary. No file/network restriction is claimed for it.
 type SandboxPolicy struct {
-	ShadowReview   bool     `json:"shadowReview,omitempty"`
-	TrustedNative  bool     `json:"trustedNative"`
-	TrustedPeers   bool     `json:"trustedPeers"`
-	AllowRemoteMCP bool     `json:"allowRemoteMcp"`
-	FileTools      bool     `json:"fileTools"`
-	NetworkTools   bool     `json:"networkTools"`
-	AllowedHosts   []string `json:"allowedHosts,omitempty"`
+	ReviewRules    []reviewRule `json:"reviewRules,omitempty"`
+	ShadowReview   bool         `json:"shadowReview,omitempty"`
+	TrustedNative  bool         `json:"trustedNative"`
+	TrustedPeers   bool         `json:"trustedPeers"`
+	AllowRemoteMCP bool         `json:"allowRemoteMcp"`
+	FileTools      bool         `json:"fileTools"`
+	NetworkTools   bool         `json:"networkTools"`
+	AllowedHosts   []string     `json:"allowedHosts,omitempty"`
 }
 type PathGrant struct {
 	ID           string    `json:"id"`

@@ -19,6 +19,9 @@ var nameRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 var placeholder = regexp.MustCompile(`\{\{([A-Za-z0-9_-]+)\}\}`)
 
 func validateConfig(c Config) error {
+	if e := validateReviewRules(c); e != nil {
+		return e
+	}
 	if e := validateProfiles(c); e != nil {
 		return e
 	}

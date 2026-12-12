@@ -105,6 +105,7 @@ type Event struct {
 	At   string `json:"at"`
 }
 type Session struct {
+	ReviewCursor    reviewCursor    `json:"reviewCursor,omitempty"`
 	Profile         *SessionProfile `json:"profile,omitempty"`
 	ParentSessionID string          `json:"parentSessionId,omitempty"`
 	ID              string          `json:"id"`

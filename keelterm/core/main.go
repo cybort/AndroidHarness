@@ -420,7 +420,7 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 				fail(w, e)
 				return
 			}
-			go func() { defer a.end(id); _ = a.run(ctx, id, prompt) }()
+			go func() { defer a.end(id); _ = a.run(context.WithValue(ctx, guiPromptKey{}, true), id, prompt) }()
 			write(w, Obj{"ok": true})
 		case "sandbox/probe":
 			write(w, Obj{"status": probeLinuxLaunch(r.Context())})

@@ -52,7 +52,7 @@ func TestReviewLabels(t *testing.T) {
 		t.Fatal(v)
 	}
 	v.Authorization = "explicitly_yes"
-	if v.outcome("id", "digest") != "" {
+	if (classification{v, confidence{1, 1, 1}, 1}).validFor(reviewWindow{}, "id", "digest") {
 		t.Fatal("unverified evidence")
 	}
 	v.Authorization = "neutral"
@@ -77,7 +77,7 @@ func TestFileShadowNeverApproves(t *testing.T) {
 			t.Error("bad request")
 			return
 		}
-		labels, _ := json.Marshal(shadowLabels{1, str(meta["requestId"]), str(meta["requestDigest"]), "low", "neutral", "correct"})
+		labels, _ := json.Marshal(classification{shadowLabels{1, str(meta["requestId"]), str(meta["requestDigest"]), "low", "neutral", "correct"}, confidence{1, 1, 1}, 0})
 		write(w, Obj{"choices": []Obj{{"finish_reason": "stop", "message": Obj{"content": string(labels)}}}})
 	}))
 	defer h.Close()

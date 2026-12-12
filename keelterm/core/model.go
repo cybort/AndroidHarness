@@ -107,6 +107,7 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 			return nil
 		}
 		batch := []Obj{clean}
+		reviewCtx := context.WithValue(ctx, reviewTurnKey{}, reviewTurn{len(s.Messages) + 1, clean})
 		for _, v := range calls {
 			call := obj(v)
 			fn := obj(call["function"])
@@ -141,11 +142,11 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 					if policyDigest(a.config()) != policyDigest(c) {
 						e = policyError("POLICY_DENIED", "configuration changed")
 					} else {
-						out, e = a.invokeSandbox(ctx, s, c, name, args, "model")
+						out, e = a.invokeSandbox(reviewCtx, s, c, name, args, "model")
 					}
 				} else {
 					var callCtx context.Context
-					callCtx, e = a.prepareSnapshot(ctx, s, c, name, "model")
+					callCtx, e = a.prepareSnapshot(reviewCtx, s, c, name, "model")
 					if e == nil {
 						if ctx.Err() != nil {
 							e = ctx.Err()

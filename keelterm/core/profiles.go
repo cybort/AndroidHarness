@@ -154,6 +154,7 @@ func (a *App) forkSession(id, identity string) (*Session, error) {
 	s := clone(old)
 	s.ID = uid()
 	s.ParentSessionID = id
+	s.ReviewCursor = reviewCursor{}
 	s.Title = old.Title + " · fork"
 	s.RemoteID = ""
 	s.Busy = false
@@ -235,6 +236,7 @@ func (a *App) takeoverSession(id, identity string) (*Session, error) {
 		return nil, errors.New("workspace or harness changed")
 	}
 	old := clone(s)
+	s.ReviewCursor = reviewCursor{}
 	s.Profile = p
 	p.ExtraSkills = extras
 	s.Skills = mergedSkills(p.Identity.Skills, extras)
