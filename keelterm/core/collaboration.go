@@ -13,8 +13,8 @@ import (
 
 var roomIDPattern=regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
-// All methods run under a.mu. The GUI is a trusted human operator, not an
-// agent principal. No agent/MCP access is advertised by C1.
+// Room mutations run under a.mu. Operator, model and protocol principals
+// have distinct authority. No remote tool grant is inferred from membership.
 func(a *App) collaborationDir()string{return filepath.Join(a.dir,"collaboration",filepath.Base(a.store))}
 func(a *App) validateRoomLocked(d collab.Definition)error{
  if _,e:=collab.New(d);e!=nil{return e}
@@ -25,6 +25,7 @@ func(a *App) validateRoomLocked(d collab.Definition)error{
  for _,p:=range d.Participants{
   s:=a.sessions[p.SessionID];if s==nil{return errors.New("unknown participant session")}
   ws,id:=workspaceIdentity(s)
+  if p.IdentityID!=""{rev:=1;if s.Profile!=nil{rev=s.Profile.Identity.Revision};if p.IdentityID!=id||p.IdentityRevision!=rev{return errors.New("participant identity snapshot changed; create a new room")}}
   if ws!=d.WorkspaceID||s.Cwd!=root{return errors.New("participant workspace mismatch")}
   if id!="default"{found:=false;for _,i:=range a.cfg.Identities{if i.ID==id{found=true;break}};if !found{return errors.New("participant identity revoked")}}
  }
@@ -34,10 +35,12 @@ func(a *App) openRoomLocked(id string)(*collab.Journal,error){
  if !roomIDPattern.MatchString(id){return nil,errors.New("invalid room ID")}
  j,e:=collab.OpenJournal(filepath.Join(a.collaborationDir(),id+".json"));if e!=nil{return nil,e}
  d:=j.Definition();if d.ID!=id{return nil,errors.New("room identity mismatch")}
+ if j.Paused(){return nil,errors.New("room paused")}
  if e=a.validateRoomLocked(d);e!=nil{return nil,e};return j,nil
 }
 func(a *App) createRoom(d collab.Definition)error{
  a.mu.Lock();defer a.mu.Unlock()
+ for i:=range d.Participants{p:=&d.Participants[i];s:=a.sessions[p.SessionID];if s==nil{return errors.New("unknown participant session")};_,p.IdentityID=workspaceIdentity(s);p.IdentityRevision=1;if s.Profile!=nil{p.IdentityRevision=s.Profile.Identity.Revision}}
  if e:=a.validateRoomLocked(d);e!=nil{return e}
  dir:=a.collaborationDir();if e:=os.MkdirAll(dir,0700);e!=nil{return e}
  entries,e:=os.ReadDir(dir);if e!=nil{return e}
@@ -66,9 +69,9 @@ func(a *App) roomView(id,sessionID string,after uint64)(Obj,error){
  p,e:=roomParticipant(j.Definition(),sessionID);if e!=nil{return nil,e}
  in,e:=j.Inbox(p,after,128);if e!=nil{return nil,e}
  tasks,e:=j.Tasks(p);if e!=nil{return nil,e}
- runs,e:=j.Runs(p);if e!=nil{return nil,e}
+ runs,e:=j.Runs(p);if e!=nil{return nil,e};a.annotateRunsLocked(id,runs)
  handoffs,e:=j.Handoffs(p);if e!=nil{return nil,e}
- workflows,e:=j.WorkflowRuns(p);if e!=nil{return nil,e}
+ workflows,e:=j.WorkflowRuns(p);if e!=nil{return nil,e};a.annotateWorkflowsLocked(id,workflows)
  return Obj{"participant":p,"definition":j.Definition(),"inbox":in,"tasks":tasks,"runs":runs,"handoffs":handoffs,"workflowRuns":workflows},nil
 }
 func roomParticipant(d collab.Definition,sessionID string)(string,error){
@@ -109,6 +112,7 @@ func(a *App) roomOperationOrigin(id,sessionID string,o collab.Operation,origin s
  default:return nil,errors.New("unsupported collaboration operation")
  }
  v,e:=j.Execute(o);if e!=nil{return nil,e};a.signal()
+ if o.Kind=="cancel_task"{for sid,job:=range a.collabActive{if job.Room==id&&job.TaskID==o.TaskID{if cancel:=a.running[sid];cancel!=nil{cancel()}}}}
  if o.Kind=="send"&&o.Message!=nil&&o.Message.Delivery==collab.Immediate{
   // Recording precedes reservation. A busy target or a duplicate delivery
   // remains in the mailbox; do not silently overwrite or replay a run.
@@ -119,4 +123,26 @@ func(a *App) roomOperationOrigin(id,sessionID string,o collab.Operation,origin s
   return Obj{"message":v,"run":run},nil
  }
  return v,nil
+}
+
+func(a *App) annotateRunsLocked(room string,runs []collab.RunRecord){
+ for i:=range runs{if runs[i].State=="reserved"{active:=false;for _,job:=range a.collabActive{if job.Room==room&&job.Message==runs[i].MessageID{active=true;break}};if !active{runs[i].State="interrupted";runs[i].Result="reservation has no active process; no automatic replay"}}}
+}
+func(a *App) annotateWorkflowsLocked(room string,runs []collab.WorkflowRun){
+ for i:=range runs{if runs[i].State=="reserved"&&(a.collabWorkflow==nil||a.collabWorkflow.Room!=room||a.collabWorkflow.ID!=runs[i].ID){runs[i].State="interrupted";runs[i].Result="workflow reservation has no active process; no automatic replay"}}
+}
+func(a *App) setRoomPaused(id string,paused bool)error{
+ a.mu.Lock();defer a.mu.Unlock()
+ if !roomIDPattern.MatchString(id){return errors.New("invalid room ID")}
+ j,e:=collab.OpenJournal(filepath.Join(a.collaborationDir(),id+".json"));if e!=nil{return e}
+ d:=j.Definition();if d.ID!=id{return errors.New("room identity mismatch")}
+ if !paused{if e=a.validateRoomLocked(d);e!=nil{return e}}
+ if e=j.SetPaused(paused);e!=nil{return e}
+ if paused{
+  for i:=0;i<len(a.collabPending);{if a.collabPending[i].Room==id{a.collabPending=append(a.collabPending[:i],a.collabPending[i+1:]...)}else{i++}}
+  for sid,job:=range a.collabActive{if job.Room==id{if cancel:=a.running[sid];cancel!=nil{cancel()}}}
+  if w:=a.collabWorkflow;w!=nil&&w.Room==id{w.Cancel()}
+  for key,scope:=range a.collabScopes{if scope.Room==id{delete(a.collabScopes,key)}}
+ }
+ a.signal();return nil
 }

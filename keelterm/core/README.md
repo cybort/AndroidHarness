@@ -88,3 +88,7 @@ SQLite 构建需要系统头文件与链接库，Windows/macOS/Android 的 SQLit
 
 ## Optional collaboration workstream
 See [collaboration roadmap](docs/COLLABORATION-ROADMAP.md) and [example definition](examples/collaboration/code-review.json). The experimental `collab` package records bounded routing intents and taskboard state; it is not yet a running multi-agent scheduler, persistence or GUI integration. Existing single-session operation is unchanged.
+
+### Collaboration C2-C4 preview
+
+Shared GUI supports room-bound messaging, queued/immediate inference-only delegation, task leases and handoff, static DAG workflows, pause/recovery and scoped MCP/A2A adapters. A participant must explicitly opt in to `allowAgentTools` to see `collab_orchestrate`; use operation JSON `{"kind":"list"}` with room empty to discover routes. ACP dispatch is operator-confirmed only. See the collaboration roadmap for implemented subset and limitations. Automatic local consultations intentionally have no tools and do not inherit user history or authority.

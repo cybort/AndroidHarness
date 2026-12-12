@@ -284,6 +284,8 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		}
 		id := str(p["id"])
 		switch path {
+		case "collaboration/pause":
+			paused,ok:=p["paused"].(bool);if !ok{fail(w,errors.New("paused boolean required"));return};if e:=a.setRoomPaused(str(p["room"]),paused);e!=nil{fail(w,e);return};write(w,Obj{"ok":true})
 		case "collaboration/scope/issue":
 			v,e:=a.issueCollabScope(str(p["room"]),str(p["session"]),str(p["protocol"]),str(p["target"]),p["immediate"]==true);if e!=nil{fail(w,e);return};write(w,v)
 		case "collaboration/scope/revoke":

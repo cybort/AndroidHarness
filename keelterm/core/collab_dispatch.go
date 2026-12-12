@@ -16,7 +16,7 @@ import (
 )
 
 type collabJob struct {
- Room,Message,Session,Recipient,Origin string
+ Room,Message,Session,Recipient,Origin,TaskID string
  Remote bool
  Policy uint64
  Done chan struct{}
@@ -41,7 +41,7 @@ func(a *App) startCollabLocked(j *collab.Journal,caller,id,origin string,allowAC
  ctx,cancel:=context.WithTimeout(context.Background(),3*time.Minute)
  s.Busy=true;a.running[target]=cancel
  if a.collabActive==nil{a.collabActive=map[string]collabJob{}}
- job:=collabJob{Room:d.ID,Message:id,Session:target,Recipient:m.To,Origin:origin,Remote:remote,Policy:a.cfg.PolicyRevision,Done:make(chan struct{})}
+ job:=collabJob{Room:d.ID,Message:id,Session:target,Recipient:m.To,Origin:origin,TaskID:m.TaskID,Remote:remote,Policy:a.cfg.PolicyRevision,Done:make(chan struct{})}
  a.collabActive[target]=job
  snapshot,c:=clone(s),clone(a.cfg)
  a.signal()

@@ -36,7 +36,7 @@ func(a *App) issueCollabScope(room,sid,protocol,target string,immediate bool)(Ob
  d:=j.Definition()
  p,e:=roomParticipant(d,sid);if e!=nil{return nil,e}
  allowed:=false
- for _,x:=range d.Participants{if x.ID==p{allowed=(protocol=="mcp"&&x.AllowMCP)||(protocol=="a2a"&&x.AllowA2A)}}
+ for _,x:=range d.Participants{if x.ID==p&&x.IdentityID!=""{allowed=(protocol=="mcp"&&x.AllowMCP)||(protocol=="a2a"&&x.AllowA2A)}}
  if !allowed||!sessionToolAllowed(a.cfg,a.sessions[sid],collabToolName){return nil,errors.New("participant protocol access not enabled")}
  if protocol=="a2a"{
   allowed=false

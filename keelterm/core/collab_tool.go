@@ -29,6 +29,7 @@ func(a *App) roomToolAllowedLocked(j *collab.Journal,sid,origin string)bool{
  d:=j.Definition()
  if !sessionToolAllowed(a.cfg,a.sessions[sid],collabToolName){return false}
  for _,p:=range d.Participants{if p.SessionID==sid{
+  if p.IdentityID==""{return false} // legacy unpinned rooms are operator-only
   if origin=="model"{return p.AllowAgentTools}
   scope,ok:=a.validCollabScopeLocked(origin,d.ID,sid);return ok&&((scope.Protocol=="mcp"&&p.AllowMCP)||(scope.Protocol=="a2a"&&p.AllowA2A))
  }}
@@ -76,7 +77,7 @@ func(a *App) collabTool(sid,origin string,args Obj)(string,error){
   if err==nil&&!a.roomToolAllowedLocked(j,sid,origin){err=errors.New("collaboration tool not authorized")}
   if err==nil{
    p,_:=roomParticipant(j.Definition(),sid)
-   in,ie:=j.Inbox(p,op.Revision,32);tasks,te:=j.Tasks(p);runs,re:=j.Runs(p);handoffs,he:=j.Handoffs(p);workflows,we:=j.WorkflowRuns(p)
+   in,ie:=j.Inbox(p,op.Revision,32);tasks,te:=j.Tasks(p);runs,re:=j.Runs(p);handoffs,he:=j.Handoffs(p);workflows,we:=j.WorkflowRuns(p);a.annotateRunsLocked(room,runs);a.annotateWorkflowsLocked(room,workflows)
    if ie!=nil{err=ie}else if te!=nil{err=te}else if re!=nil{err=re}else if he!=nil{err=he}else if we!=nil{err=we}else{v=Obj{"participant":p,"inbox":in,"tasks":tasks,"runs":runs,"handoffs":handoffs,"workflowRuns":workflows}}
   }
   a.mu.Unlock();e=err

@@ -30,6 +30,7 @@ type Operation struct {
 type JournalData struct {
  Definition Definition `json:"definition"`
  Operations []Operation `json:"operations"`
+ Paused bool `json:"paused,omitempty"`
 }
 type Journal struct {
  mu sync.Mutex
@@ -123,7 +124,7 @@ func(j *Journal)Execute(o Operation)(any,error){
  oldCount:=len(r.messages)
  v,e:=apply(r,o);if e!=nil{return nil,e}
  if o.Kind=="send"&&len(r.messages)==oldCount{return v,nil}
- d:=JournalData{Definition:j.data.Definition,Operations:append(append([]Operation(nil),j.data.Operations...),o)}
+ d:=JournalData{Definition:j.data.Definition,Paused:j.data.Paused,Operations:append(append([]Operation(nil),j.data.Operations...),o)}
  if len(d.Operations)>d.Definition.MaxMessages*4+d.Definition.MaxTasks*32+64{return nil,errors.New("journal operation limit exhausted")}
  if e=saveJournal(j.path,d);e!=nil{return nil,e}
  j.data=d;j.room=r;return v,nil
@@ -165,4 +166,15 @@ func(j *Journal)WorkflowRuns(caller string)([]WorkflowRun,error){
  for _,o:=range j.data.Operations{if o.Kind=="workflow_start"&&o.Caller==caller{out=append(out,j.room.workflowRuns[o.TaskID])}}
  if !j.room.member(caller){return nil,errors.New("invalid participant")}
  return out,nil
+}
+
+func(j *Journal)Paused()bool{
+ j.mu.Lock();defer j.mu.Unlock();return j.data.Paused
+}
+func(j *Journal)SetPaused(paused bool)error{
+ j.mu.Lock();defer j.mu.Unlock()
+ if j.data.Paused==paused{return nil}
+ d:=j.data;d.Paused=paused
+ if e:=saveJournal(j.path,d);e!=nil{return e}
+ j.data=d;return nil
 }

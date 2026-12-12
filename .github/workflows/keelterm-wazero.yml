@@ -58,6 +58,7 @@ jobs:
         run: |
           go vet -modfile=wazero.mod -mod=readonly -tags 'sqlite wazero' ./...
           node --check web/app.js
+          node --check web/collaboration.js
           node --check web/terminal-ui.js
       - name: Build all seven GUI targets
         run: bash build.sh

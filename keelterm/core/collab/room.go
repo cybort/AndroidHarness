@@ -27,6 +27,8 @@ const (
 type Participant struct {
  ID string `json:"id"`
  SessionID string `json:"sessionId"`
+ IdentityID string `json:"identityId,omitempty"`
+ IdentityRevision int `json:"identityRevision,omitempty"`
  CanCreateTask bool `json:"canCreateTask,omitempty"`
  AllowAgentTools bool `json:"allowAgentTools,omitempty"`
  AllowMCP bool `json:"allowMcp,omitempty"`
