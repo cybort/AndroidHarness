@@ -23,6 +23,7 @@ type Operation struct {
  Revision uint64 `json:"revision,omitempty"`
  Success bool `json:"success,omitempty"`
  Result string `json:"result,omitempty"`
+ RunState string `json:"runState,omitempty"`
 }
 type JournalData struct {
  Definition Definition `json:"definition"`
@@ -42,12 +43,16 @@ func deepCopy[T any](v T)(T,error){
 }
 func replay(d JournalData)(*Room,error){
  r,e:=New(d.Definition);if e!=nil{return nil,e}
- if len(d.Operations)>d.Definition.MaxMessages+d.Definition.MaxTasks*3{return nil,errors.New("journal operation limit exceeded")}
+ if len(d.Operations)>d.Definition.MaxMessages*3+d.Definition.MaxTasks*3{return nil,errors.New("journal operation limit exceeded")}
  for i,o:=range d.Operations{if _,e=apply(r,o);e!=nil{return nil,fmt.Errorf("journal operation %d: %w",i,e)}}
  return r,nil
 }
 func apply(r *Room,o Operation)(any,error){
  switch o.Kind{
+ case "reserve":
+  if o.Message!=nil||o.Task!=nil||o.Revision!=0||o.Result!=""||o.RunState!=""||o.Success{return nil,errors.New("invalid reservation")};return r.Reserve(o.Caller,o.TaskID)
+ case "complete":
+  if o.Message!=nil||o.Task!=nil||o.Revision!=0||o.Success{return nil,errors.New("invalid completion")};return r.Complete(o.Caller,o.TaskID,o.RunState,o.Result)
  case "send":
   if o.Message==nil||o.Task!=nil||o.TaskID!=""||o.Revision!=0||o.Success||o.Result!=""{return nil,errors.New("invalid send operation")}
   return r.Send(o.Caller,*o.Message)
@@ -125,4 +130,11 @@ func(j *Journal)Tasks(caller string)([]Task,error){
   if o.Kind=="create"{t,e:=j.room.Task(caller,o.Task.ID);if e==nil{out=append(out,t)}}
  }
  return out,nil
+}
+
+func(j *Journal)Runs(caller string)([]RunRecord,error){
+ j.mu.Lock();defer j.mu.Unlock();return j.room.Runs(caller)
+}
+func(j *Journal)MessageFor(caller,id string)(Envelope,error){
+ j.mu.Lock();defer j.mu.Unlock();return j.room.MessageFor(caller,id)
 }

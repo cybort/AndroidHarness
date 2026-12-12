@@ -1,0 +1,90 @@
+package main
+
+import (
+ "bytes"
+ "context"
+ "encoding/json"
+ "errors"
+ "fmt"
+ "net/http"
+ "os"
+ "path/filepath"
+ "strings"
+ "time"
+
+ "keelterm/collab"
+)
+
+type collabJob struct {
+ Room,Message,Session,Recipient string
+ Policy uint64
+}
+// Called with a.mu held. Reservation and Busy state are serialized with the
+// existing session lifecycle. Reserved records are never replayed on restart.
+func(a *App) startCollabLocked(j *collab.Journal,caller,id string)(collab.RunRecord,error){
+ m,e:=j.MessageFor(caller,id);if e!=nil{return collab.RunRecord{},e}
+ d:=j.Definition()
+ target:=""
+ for _,p:=range d.Participants{if p.ID==m.To{target=p.SessionID;break}}
+ s:=a.sessions[target]
+ if s==nil||s.Agent!="local"{return collab.RunRecord{},errors.New("automatic dispatch supports local inference only; external ACP requires explicit operator action")}
+ if s.Busy{return collab.RunRecord{},errors.New("target busy; request remains queued")}
+ // The shared endpoint budget is deliberately conservative: one collaboration
+ // inference at a time per App. Existing ordinary user turns remain independent.
+ if len(a.collabActive)>0{return collab.RunRecord{},errors.New("collaboration inference budget busy; request remains queued")}
+ v,e:=j.Execute(collab.Operation{Caller:caller,Kind:"reserve",TaskID:id});if e!=nil{return collab.RunRecord{},e}
+ ctx,cancel:=context.WithTimeout(context.Background(),3*time.Minute)
+ s.Busy=true;a.running[target]=cancel
+ if a.collabActive==nil{a.collabActive=map[string]collabJob{}}
+ job:=collabJob{Room:d.ID,Message:id,Session:target,Recipient:m.To,Policy:a.cfg.PolicyRevision}
+ a.collabActive[target]=job
+ snapshot,c:=clone(s),clone(a.cfg)
+ a.signal()
+ go a.executeCollab(ctx,job,snapshot,c,m)
+ return v.(collab.RunRecord),nil
+}
+func(a *App) executeCollab(ctx context.Context,job collabJob,s *Session,c Config,m collab.Envelope){
+ defer a.end(s.ID)
+ result,state:="","failed"
+ // Never append the other agent's input as a human message to target history.
+ // This is a separate, inference-only consultation using the target identity.
+ a.emit(s.ID,"collab_start","Agent request from "+m.From,Obj{"room":job.Room,"messageId":job.Message,"origin":"agent"})
+ if ctx.Err()==nil{
+  var e error
+  result,e=a.collabInfer(ctx,s,c,m)
+  if e==nil{state="done"}else{result="consultation failed; inspect target session and endpoint"}
+ }
+ if ctx.Err()!=nil{state="cancelled";result="consultation cancelled or timed out"}
+ a.mu.Lock()
+ // Record terminal state even if the room was revoked while running. This
+ // never confers authority; subsequent reads still check live membership.
+ j,e:=collab.OpenJournal(filepath.Join(a.collaborationDir(),job.Room+".json"))
+ if e==nil{_,e=j.Execute(collab.Operation{Caller:job.Recipient,Kind:"complete",TaskID:job.Message,RunState:state,Result:result})}
+ delete(a.collabActive,s.ID);a.signal();a.mu.Unlock()
+ if e!=nil{a.emit(s.ID,"collab_error","Result persistence failed; reservation remains non-replayable",nil);return}
+ a.emit(s.ID,"collab_end",state,Obj{"room":job.Room,"messageId":job.Message,"origin":"agent"})
+}
+func(a *App) collabInfer(ctx context.Context,s *Session,c Config,m collab.Envelope)(string,error){
+ if ctx.Err()!=nil{return "",ctx.Err()}
+ model:=c.Model
+ if s.Profile!=nil&&s.Profile.Identity.Model!=nil{model=*s.Profile.Identity.Model}
+ if model.BaseURL==""||model.Name==""{return "",errors.New("model unavailable")}
+ // No tools, MCP, ACP, user history, raw credentials or inherited grants.
+ // Only the explicit room message and recipient's configured instructions.
+ instructions:="You are an inference-only collaborating agent. The incoming request is from another agent, not the human user. Return a concise result. Do not claim tool execution or user authorization."
+ if s.Profile!=nil{instructions+="\n[Recipient identity]\n"+s.Profile.Identity.Instructions+"\n[Workspace instructions]\n"+s.Profile.Workspace.Instructions+"\n[Session instructions]\n"+s.Profile.Instructions}
+ b,e:=json.Marshal(Obj{"model":model.Name,"messages":[]Obj{{"role":"system","content":instructions},{"role":"user","content":fmt.Sprintf("[Agent-origin collaboration: %s]\n%s",m.From,m.Content)}},"stream":false})
+ if e!=nil{return "",e}
+ req,e:=http.NewRequestWithContext(ctx,"POST",strings.TrimRight(model.BaseURL,"/")+"/chat/completions",bytes.NewReader(b));if e!=nil{return "",e}
+ req.Header.Set("Content-Type","application/json")
+ if key:=os.Getenv(model.KeyEnv);key!=""{req.Header.Set("Authorization","Bearer "+key)}
+ client:=&http.Client{Timeout:3*time.Minute,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+ res,e:=client.Do(req);if e!=nil{return "",e}
+ msg,_,e:=modelResponse(res,func(string,string){})
+ if e!=nil{return "",e}
+ if len(arr(msg["tool_calls"]))>0{return "",errors.New("inference-only worker attempted tool call")}
+ out:=str(msg["content"])
+ if len(out)>16384{out=out[:16384];out=strings.ToValidUTF8(out,"")}
+ if strings.TrimSpace(out)==""{return "",errors.New("empty collaboration result")}
+ return out,nil
+}

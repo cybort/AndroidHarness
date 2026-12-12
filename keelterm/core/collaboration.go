@@ -65,20 +65,46 @@ func(a *App) roomView(id,sessionID string,after uint64)(Obj,error){
  p,e:=roomParticipant(j.Definition(),sessionID);if e!=nil{return nil,e}
  in,e:=j.Inbox(p,after,128);if e!=nil{return nil,e}
  tasks,e:=j.Tasks(p);if e!=nil{return nil,e}
- return Obj{"participant":p,"definition":j.Definition(),"inbox":in,"tasks":tasks},nil
+ runs,e:=j.Runs(p);if e!=nil{return nil,e}
+ return Obj{"participant":p,"definition":j.Definition(),"inbox":in,"tasks":tasks,"runs":runs},nil
 }
 func roomParticipant(d collab.Definition,sessionID string)(string,error){
  for _,p:=range d.Participants{if p.SessionID==sessionID{return p.ID,nil}}
  return "",errors.New("session is not a room participant")
 }
 func(a *App) roomOperation(id,sessionID string,o collab.Operation)(any,error){
+ return a.roomOperationOrigin(id,sessionID,o,"gui")
+}
+func(a *App) roomOperationOrigin(id,sessionID string,o collab.Operation,origin string)(any,error){
  a.mu.Lock();defer a.mu.Unlock()
  j,e:=a.openRoomLocked(id);if e!=nil{return nil,e}
- p,e:=roomParticipant(j.Definition(),sessionID);if e!=nil{return nil,e}
+ d:=j.Definition()
+ p,e:=roomParticipant(d,sessionID);if e!=nil{return nil,e}
+ if origin!="gui"{
+  allowed:=false
+  for _,x:=range d.Participants{if x.ID==p{allowed=(origin=="model"&&x.AllowAgentTools)||(origin=="mcp"&&x.AllowMCP)}}
+  if !allowed||!sessionToolAllowed(a.cfg,a.sessions[sessionID],"collab_orchestrate"){return nil,errors.New("collaboration tool not authorized")}
+ }
  if o.Caller!=""{return nil,errors.New("caller is derived from session")}
  o.Caller=p
- // C1 is a manual inbox/taskboard. Immediate intents are not executable yet.
- // Reject them at the host boundary rather than silently pretending to dispatch.
- if o.Message!=nil&&o.Message.Delivery==collab.Immediate{return nil,errors.New("immediate scheduling is not implemented")}
- v,e:=j.Execute(o);if e==nil{a.signal()};return v,e
+ switch o.Kind{
+ case "dispatch":
+  if origin!="gui"{return nil,errors.New("queued dispatch requires operator confirmation")}
+  return a.startCollabLocked(j,p,o.TaskID)
+ case "cancel_run":
+  m,e:=j.MessageFor(p,o.TaskID);if e!=nil{return nil,e}
+  for sid,v:=range a.collabActive{if v.Room==id&&v.Message==m.ID{if cancel:=a.running[sid];cancel!=nil{cancel()};return Obj{"state":"cancelling"},nil}}
+  return nil,errors.New("no active run")
+ case "send","create","claim","finish":
+ default:return nil,errors.New("unsupported collaboration operation")
+ }
+ v,e:=j.Execute(o);if e!=nil{return nil,e};a.signal()
+ if o.Kind=="send"&&o.Message!=nil&&o.Message.Delivery==collab.Immediate{
+  // Recording precedes reservation. A busy target or a duplicate delivery
+  // remains in the mailbox; do not silently overwrite or replay a run.
+  run,e:=a.startCollabLocked(j,p,o.Message.ID)
+  if e!=nil{return Obj{"message":v,"dispatch":"queued_or_already_reserved","reason":e.Error()},nil}
+  return Obj{"message":v,"run":run},nil
+ }
+ return v,nil
 }

@@ -25,7 +25,7 @@ func validateConfig(c Config) error {
 	if e := validateMCP(c); e != nil {
 		return e
 	}
-	seen := map[string]bool{"platform_info": true, "workspace_read": true, "workspace_create": true, "sandbox_https_get": true}
+	seen := map[string]bool{"platform_info": true, "workspace_read": true, "workspace_create": true, "sandbox_https_get": true, collabToolName: true}
 	for _, t := range c.Tools {
 		if !nameRE.MatchString(t.Name) || seen[t.Name] || str(t.Schema["type"]) != "object" {
 			return fmt.Errorf("invalid or duplicate tool %q", t.Name)

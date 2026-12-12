@@ -36,6 +36,11 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 		}
 		defs = append(defs, Obj{"type": "function", "function": Obj{"name": d["name"], "description": d["description"], "parameters": d["inputSchema"]}})
 	}
+	if a.collabToolAvailable(s.ID) {
+		d:=collabToolDef();defs=append(defs,Obj{"type":"function","function":Obj{"name":d["name"],"description":d["description"],"parameters":d["inputSchema"]}})
+	}
+	collabAdvertised:=false
+	for _,d:=range defs{if str(obj(d["function"])["name"])==collabToolName{collabAdvertised=true}}
 	for n, t := range imported {
 		if !sessionToolAllowed(c, s, n) {
 			continue
@@ -102,6 +107,8 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 			if e == nil {
 				if !sessionToolAllowed(c, s, name) || !sessionToolAllowed(a.config(), s, name) {
 					e = policyError("POLICY_DENIED", "identity or workspace does not permit this tool")
+				} else if name == collabToolName {
+					if !collabAdvertised {e=errors.New("collaboration tool not advertised")} else if ctx.Err()!=nil {e=ctx.Err()} else {out,e=a.collabTool(s.ID,"model",args)}
 				} else if t, ok := imported[name]; ok {
 					if !a.liveMCPAllowed(t.client.cfg, t.name, s) {
 						e = policyError("POLICY_DENIED", "MCP authority changed")

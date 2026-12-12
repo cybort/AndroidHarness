@@ -120,6 +120,8 @@ type Session struct {
 	Busy            bool            `json:"busy"`
 }
 type App struct {
+	collabActive map[string]collabJob
+
 	audit       []SandboxAudit
 	grants      map[string]PathGrant
 	mu          sync.Mutex

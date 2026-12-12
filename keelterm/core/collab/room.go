@@ -28,6 +28,8 @@ type Participant struct {
  ID string `json:"id"`
  SessionID string `json:"sessionId"`
  CanCreateTask bool `json:"canCreateTask,omitempty"`
+ AllowAgentTools bool `json:"allowAgentTools,omitempty"`
+ AllowMCP bool `json:"allowMcp,omitempty"`
 }
 type Link struct {
  From string `json:"from"`
@@ -88,6 +90,7 @@ type Room struct {
  messages []Envelope
  byID map[string]Envelope
  tasks map[string]Task
+ runs map[string]RunRecord
  promptIntents int
  sequence uint64
 }
@@ -108,7 +111,7 @@ func New(d Definition)(*Room,error){
  if len(d.Participants)<1||len(d.Participants)>32||len(d.Links)>992||
  d.MaxMessages<1||d.MaxMessages>4096||d.MaxTasks<1||d.MaxTasks>512||
  d.MaxPromptIntents<0||d.MaxPromptIntents>d.MaxMessages{return nil,errors.New("invalid collaboration limits")}
- r:=&Room{definition:d,members:map[string]Participant{},links:map[[2]string]Link{},byID:map[string]Envelope{},tasks:map[string]Task{}}
+ r:=&Room{definition:d,members:map[string]Participant{},links:map[[2]string]Link{},byID:map[string]Envelope{},tasks:map[string]Task{},runs:map[string]RunRecord{}}
  seenSessions:=map[string]bool{}
  for _,p:=range d.Participants{
   if !validID(p.ID)||!validID(p.SessionID)||seenSessions[p.SessionID]{return nil,errors.New("invalid or duplicate participant session")}
@@ -121,7 +124,7 @@ func New(d Definition)(*Room,error){
   if _,ok:=r.links[key];ok{return nil,errors.New("duplicate link")}
   seen:=map[Kind]bool{}
   for _,k:=range e.Kinds{if !validKind(k)||seen[k]{return nil,errors.New("invalid or duplicate kind")};seen[k]=true}
-  if e.ImmediatePrompt&&!seen[Prompt]{return nil,errors.New("immediate requires prompt link")}
+  if e.ImmediatePrompt&&!seen[Prompt]&&!seen[Delegate]{return nil,errors.New("immediate requires prompt link")}
   e.Kinds=append([]Kind(nil),e.Kinds...);r.links[key]=e
  }
  return r,nil
@@ -140,7 +143,7 @@ func(r *Room)Send(caller string,q Request)(Envelope,error){
  e,ok:=r.links[[2]string{caller,q.To}]
  if !ok||!allows(e,q.Kind){return zero,errors.New("route not allowed")}
  if q.Delivery==""{q.Delivery=Queued}
- if q.Delivery!=Queued&&(q.Delivery!=Immediate||q.Kind!=Prompt||!e.ImmediatePrompt){return zero,errors.New("delivery not allowed")}
+ if q.Delivery!=Queued&&(q.Delivery!=Immediate||!isInvocation(q.Kind)||!e.ImmediatePrompt){return zero,errors.New("delivery not allowed")}
  if old,ok:=r.byID[q.ID];ok{
   if old.From==caller&&reflect.DeepEqual(old.Request,q){return old,nil}
   return zero,errors.New("conflicting message ID")
@@ -152,11 +155,11 @@ func(r *Room)Send(caller string,q Request)(Envelope,error){
   p,ok:=r.byID[q.ReplyTo];if !ok||p.From!=q.To||p.To!=caller{return zero,errors.New("invalid reply reference")}
  }
  if len(r.messages)>=r.definition.MaxMessages{return zero,errors.New("room message budget exhausted")}
- if q.Kind==Prompt&&r.promptIntents>=r.definition.MaxPromptIntents{return zero,errors.New("prompt intent budget exhausted")}
+ if isInvocation(q.Kind)&&r.promptIntents>=r.definition.MaxPromptIntents{return zero,errors.New("prompt intent budget exhausted")}
  r.sequence++
  v:=Envelope{Request:q,From:caller,Sequence:r.sequence}
  r.messages=append(r.messages,v);r.byID[q.ID]=v
- if q.Kind==Prompt{r.promptIntents++}
+ if isInvocation(q.Kind){r.promptIntents++}
  return v,nil
 }
 // Inbox returns bounded records intended for this participant; it never
