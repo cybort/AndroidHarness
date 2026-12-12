@@ -10,7 +10,21 @@ import (
  "keelterm/collab"
 )
 const collabToolName="collab_orchestrate"
-func collabToolDef()Obj{return Obj{"name":collabToolName,"description":"Operate only on explicitly authorized collaboration rooms. Use operation JSON: view, send (message/prompt/delegate/handoff/artifact), create/claim/finish/renew/release/expire/cancel_task, handoff_accept/handoff_reject, workflow/cancel_workflow, cancel_run. Prompt and delegate return a queued or reserved run; use view to read results later. Immediate requires a preconfigured directed edge. No permission delegation or arbitrary agent launch.","inputSchema":Obj{"type":"object","properties":Obj{"room":Obj{"type":"string"},"operation":Obj{"type":"string","description":"JSON operation object. Example: {\"kind\":\"view\"} or {\"kind\":\"send\",\"message\":{\"id\":\"unique-id\",\"to\":\"worker\",\"kind\":\"delegate\",\"delivery\":\"immediate\",\"content\":\"review this\"}}"},"required":[]any{"room","operation"},"additionalProperties":false}}}
+func collabToolDef() Obj {
+ return Obj{
+  "name":collabToolName,
+  "description":"Operate only on explicitly authorized rooms. Operations: list, view, send, create/claim/finish/renew/release/expire/cancel_task, handoff_accept/handoff_reject, workflow/cancel_workflow, cancel_run. Prompt and delegate return queued or reserved runs; view reads results. Immediate requires a preconfigured directed edge. No permission delegation or arbitrary agent launch.",
+  "inputSchema":Obj{
+   "type":"object",
+   "properties":Obj{
+    "room":Obj{"type":"string","description":"Authorized room ID; empty string for list"},
+    "operation":Obj{"type":"string","description":"JSON operation object. Example: {\"kind\":\"list\"} or {\"kind\":\"view\"}"},
+   },
+   "required":[]any{"room","operation"},
+   "additionalProperties":false,
+  },
+ }
+}
 func(a *App) roomToolAllowedLocked(j *collab.Journal,sid,origin string)bool{
  d:=j.Definition()
  if !sessionToolAllowed(a.cfg,a.sessions[sid],collabToolName){return false}
@@ -37,7 +51,22 @@ func(a *App) collabTool(sid,origin string,args Obj)(string,error){
  room:=str(args["room"])
  var v any
  var e error
- if op.Kind=="view"{
+ if op.Kind=="list"{
+  a.mu.Lock()
+  out:=[]Obj{}
+  entries,_:=os.ReadDir(a.collaborationDir())
+  if len(entries)<=32{for _,f:=range entries{
+   if f.IsDir()||!strings.HasSuffix(f.Name(),".json"){continue}
+   j,err:=a.openRoomLocked(strings.TrimSuffix(f.Name(),".json"))
+   if err==nil&&a.roomToolAllowedLocked(j,sid,origin){
+    d:=j.Definition();p,_:=roomParticipant(d,sid)
+    routes:=[]collab.Link{};for _,l:=range d.Links{if l.From==p{routes=append(routes,l)}}
+    ws:=[]collab.Workflow{};for _,w:=range d.Workflows{if w.Initiator==p{ws=append(ws,w)}}
+    out=append(out,Obj{"room":d.ID,"participant":p,"routes":routes,"workflows":ws})
+   }
+  }}
+  a.mu.Unlock();v=out
+ }else if op.Kind=="view"{
   // Check visibility and read in the same critical section.
   a.mu.Lock()
   j,err:=a.openRoomLocked(room)
