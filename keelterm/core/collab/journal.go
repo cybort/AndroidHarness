@@ -51,6 +51,8 @@ func replay(d JournalData)(*Room,error){
 }
 func apply(r *Room,o Operation)(any,error){
  switch o.Kind{
+ case "cancel_queued":
+  if o.Message!=nil||o.Task!=nil||o.Revision!=0||o.Result!=""||o.RunState!=""||o.Success{return nil,errors.New("invalid cancellation")};return r.CancelQueued(o.Caller,o.TaskID)
  case "workflow_start":
   if o.Message!=nil||o.Task!=nil||o.Revision!=0||o.RunState!=""||o.Success||o.At!=0{return nil,errors.New("invalid workflow start")};return r.WorkflowStart(o)
  case "workflow_finish":

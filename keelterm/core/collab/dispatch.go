@@ -36,3 +36,10 @@ func(r *Room)MessageFor(caller,id string)(Envelope,error){
  m,ok:=r.byID[id];if !ok||(m.From!=caller&&m.To!=caller){return Envelope{},errors.New("message unavailable")}
  return m,nil
 }
+
+func(r *Room)CancelQueued(caller,id string)(RunRecord,error){
+ r.mu.Lock();defer r.mu.Unlock()
+ m,ok:=r.byID[id];if !ok||!isInvocation(m.Kind)||(m.From!=caller&&m.To!=caller){return RunRecord{},errors.New("queued request unavailable")}
+ if v,ok:=r.runs[id];ok{if v.State=="cancelled"{return v,nil};return RunRecord{},errors.New("request already reserved or completed")}
+ v:=RunRecord{MessageID:id,From:m.From,To:m.To,State:"cancelled",Result:"cancelled before dispatch"};r.runs[id]=v;return v,nil
+}

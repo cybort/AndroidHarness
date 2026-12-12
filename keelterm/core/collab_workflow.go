@@ -29,7 +29,7 @@ func(a *App) kickCollab(){
   if p.Policy!=a.cfg.PolicyRevision||time.Now().After(p.Expires){drop();continue}
   j,e:=a.openRoomLocked(p.Room);if e!=nil{drop();continue}
   caller,e:=roomParticipant(j.Definition(),p.Session);if e!=nil||(p.Origin!="gui"&&!a.roomToolAllowedLocked(j,p.Session,p.Origin)){drop();continue}
-  _,e=a.startCollabLocked(j,caller,p.Message)
+  _,e=a.startCollabLocked(j,caller,p.Message,p.Origin,false)
   if errors.Is(e,errCollabBusy){i++;continue}
   drop()
   if e==nil{return}
@@ -69,7 +69,7 @@ func(a *App) runWorkflow(ctx context.Context,job *workflowJob,plan collab.Workfl
   if e==nil{
    _,e=j.Execute(collab.Operation{Caller:job.Caller,Kind:"send",Message:&collab.Request{ID:mid,To:n.To,Kind:collab.Delegate,Delivery:collab.Immediate,Content:body.String()}})
    if e==nil{
-    _,e=a.startCollabLocked(j,job.Caller,mid)
+    _,e=a.startCollabLocked(j,job.Caller,mid,job.Origin,false)
     if e==nil{for sid,x:=range a.collabActive{if x.Room==job.Room&&x.Message==mid{target=sid;done=x.Done;break}};if done==nil{e=errors.New("reservation not active")}}
    }
   }

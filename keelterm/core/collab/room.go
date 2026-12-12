@@ -30,6 +30,7 @@ type Participant struct {
  CanCreateTask bool `json:"canCreateTask,omitempty"`
  AllowAgentTools bool `json:"allowAgentTools,omitempty"`
  AllowMCP bool `json:"allowMcp,omitempty"`
+ AllowA2A bool `json:"allowA2a,omitempty"`
 }
 type Link struct {
  From string `json:"from"`

@@ -28,7 +28,10 @@ func collabToolDef() Obj {
 func(a *App) roomToolAllowedLocked(j *collab.Journal,sid,origin string)bool{
  d:=j.Definition()
  if !sessionToolAllowed(a.cfg,a.sessions[sid],collabToolName){return false}
- for _,p:=range d.Participants{if p.SessionID==sid{return (origin=="model"&&p.AllowAgentTools)||(origin=="mcp"&&p.AllowMCP)}}
+ for _,p:=range d.Participants{if p.SessionID==sid{
+  if origin=="model"{return p.AllowAgentTools}
+  scope,ok:=a.validCollabScopeLocked(origin,d.ID,sid);return ok&&((scope.Protocol=="mcp"&&p.AllowMCP)||(scope.Protocol=="a2a"&&p.AllowA2A))
+ }}
  return false
 }
 func(a *App) collabToolAvailable(sid string)bool{

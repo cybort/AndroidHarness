@@ -16,20 +16,23 @@ import (
 )
 
 type collabJob struct {
- Room,Message,Session,Recipient string
+ Room,Message,Session,Recipient,Origin string
+ Remote bool
  Policy uint64
  Done chan struct{}
 }
 // Called with a.mu held. Reservation and Busy state are serialized with the
 // existing session lifecycle. Reserved records are never replayed on restart.
-func(a *App) startCollabLocked(j *collab.Journal,caller,id string)(collab.RunRecord,error){
+func(a *App) startCollabLocked(j *collab.Journal,caller,id,origin string,allowACP bool)(collab.RunRecord,error){
  if a.collabStopping{return collab.RunRecord{},errors.New("collaboration stopping")}
  m,e:=j.MessageFor(caller,id);if e!=nil{return collab.RunRecord{},e}
  d:=j.Definition()
  target:=""
  for _,p:=range d.Participants{if p.ID==m.To{target=p.SessionID;break}}
  s:=a.sessions[target]
- if s==nil||s.Agent!="local"{return collab.RunRecord{},errors.New("automatic dispatch supports local inference only; external ACP requires explicit operator action")}
+ if s==nil{return collab.RunRecord{},errors.New("recipient session unavailable")}
+ remote:=s.Agent!="local"
+ if remote{restrictions,valid:=identityRestrictions(a.cfg,s);if !allowACP||origin!="gui"||!a.cfg.Sandbox.TrustedPeers||!valid||restrictions!=nil{return collab.RunRecord{},errors.New("ACP dispatch requires explicit trusted-peer operator confirmation and enforceable identity")}}else if allowACP{return collab.RunRecord{},errors.New("recipient is not an ACP session")}
  if s.Busy{return collab.RunRecord{},errCollabBusy}
  // The shared endpoint budget is deliberately conservative: one collaboration
  // inference at a time per App. Existing ordinary user turns remain independent.
@@ -38,7 +41,7 @@ func(a *App) startCollabLocked(j *collab.Journal,caller,id string)(collab.RunRec
  ctx,cancel:=context.WithTimeout(context.Background(),3*time.Minute)
  s.Busy=true;a.running[target]=cancel
  if a.collabActive==nil{a.collabActive=map[string]collabJob{}}
- job:=collabJob{Room:d.ID,Message:id,Session:target,Recipient:m.To,Policy:a.cfg.PolicyRevision,Done:make(chan struct{})}
+ job:=collabJob{Room:d.ID,Message:id,Session:target,Recipient:m.To,Origin:origin,Remote:remote,Policy:a.cfg.PolicyRevision,Done:make(chan struct{})}
  a.collabActive[target]=job
  snapshot,c:=clone(s),clone(a.cfg)
  a.signal()
@@ -54,7 +57,7 @@ func(a *App) executeCollab(ctx context.Context,job collabJob,s *Session,c Config
  a.emit(s.ID,"collab_start","Agent request from "+m.From,Obj{"room":job.Room,"messageId":job.Message,"origin":"agent"})
  if ctx.Err()==nil{
   var e error
-  result,e=a.collabInfer(ctx,s,c,m)
+  if job.Remote{result,e=a.collabACP(ctx,s,m)}else{result,e=a.collabInfer(ctx,s,c,m)}
   if e==nil{state="done"}else{result="consultation failed; inspect target session and endpoint"}
  }
  if ctx.Err()!=nil{state="cancelled";result="consultation cancelled or timed out"}
@@ -90,4 +93,23 @@ func(a *App) collabInfer(ctx context.Context,s *Session,c Config,m collab.Envelo
  if len(out)>16384{out=out[:16384];out=strings.ToValidUTF8(out,"")}
  if strings.TrimSpace(out)==""{return "",errors.New("empty collaboration result")}
  return out,nil
+}
+
+// Explicit human dispatch to an already registered trusted ACP peer. This
+// is not a sandbox and never an automatic fallback.
+func(a *App) collabACP(ctx context.Context,s *Session,m collab.Envelope)(string,error){
+ before,err:=a.get(s.ID);if err!=nil{return "",err}
+ err=a.remote(ctx,s,fmt.Sprintf("[Agent-origin collaboration from %s; operator approved dispatch, not blanket permission]\n%s",m.From,m.Content))
+ if err!=nil{return "",err}
+ after,err:=a.get(s.ID);if err!=nil{return "",err}
+ var out strings.Builder
+ if len(after.Events)>=len(before.Events){
+  for _,ev:=range after.Events[len(before.Events):]{
+   if ev.Kind!="assistant"&&ev.Kind!="assistant_chunk"{continue}
+   if out.Len()+len(ev.Text)>16384{left:=16384-out.Len();if left>0{out.WriteString(ev.Text[:left])};break}
+   out.WriteString(ev.Text)
+  }
+ }
+ if out.Len()==0{return "ACP turn completed; inspect recipient session for actual output",nil}
+ return strings.ToValidUTF8(out.String(),""),nil
 }

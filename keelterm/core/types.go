@@ -124,6 +124,7 @@ type App struct {
 	collabPending []pendingCollab
 	collabWorkflow *workflowJob
 	collabStopping bool
+	collabScopes map[string]collabScope
 
 	audit       []SandboxAudit
 	grants      map[string]PathGrant

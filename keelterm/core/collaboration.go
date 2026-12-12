@@ -84,9 +84,7 @@ func(a *App) roomOperationOrigin(id,sessionID string,o collab.Operation,origin s
  d:=j.Definition()
  p,e:=roomParticipant(d,sessionID);if e!=nil{return nil,e}
  if origin!="gui"{
-  allowed:=false
-  for _,x:=range d.Participants{if x.ID==p{allowed=(origin=="model"&&x.AllowAgentTools)||(origin=="mcp"&&x.AllowMCP)}}
-  if !allowed||!sessionToolAllowed(a.cfg,a.sessions[sessionID],"collab_orchestrate"){return nil,errors.New("collaboration tool not authorized")}
+  if !a.roomToolAllowedLocked(j,sessionID,origin){return nil,errors.New("collaboration tool not authorized")}
  }
  if o.Caller!=""{return nil,errors.New("caller is derived from session")}
  o.Caller=p
@@ -95,13 +93,13 @@ func(a *App) roomOperationOrigin(id,sessionID string,o collab.Operation,origin s
  case "workflow":return a.startWorkflowLocked(j,p,sessionID,origin,o)
  case "cancel_workflow":
   if w:=a.collabWorkflow;w!=nil&&w.Room==id&&w.ID==o.TaskID&&w.Caller==p{w.Cancel();return Obj{"state":"cancelling"},nil};return nil,errors.New("no active authorized workflow")
- case "dispatch":
+ case "dispatch","dispatch_acp":
   if origin!="gui"{return nil,errors.New("queued dispatch requires operator confirmation")};if a.collabWorkflow!=nil{return nil,errCollabBusy}
-  return a.startCollabLocked(j,p,o.TaskID)
+  return a.startCollabLocked(j,p,o.TaskID,origin,o.Kind=="dispatch_acp")
  case "cancel_run":
   m,e:=j.MessageFor(p,o.TaskID);if e!=nil{return nil,e}
   for sid,v:=range a.collabActive{if v.Room==id&&v.Message==m.ID{if cancel:=a.running[sid];cancel!=nil{cancel()};return Obj{"state":"cancelling"},nil}}
-  return nil,errors.New("no active run")
+  v,e:=j.Execute(collab.Operation{Caller:p,Kind:"cancel_queued",TaskID:o.TaskID});if e==nil{for i:=0;i<len(a.collabPending);{q:=a.collabPending[i];if q.Room==id&&q.Message==o.TaskID{a.collabPending=append(a.collabPending[:i],a.collabPending[i+1:]...)}else{i++}};a.signal()};return v,e
  case "claim":o.Kind="claim_lease";o.At=time.Now().Unix()
  case "finish":o.Kind="finish_at";o.At=time.Now().Unix()
  case "renew","release","expire","cancel_task","handoff_accept","handoff_reject":o.At=time.Now().Unix()
@@ -115,7 +113,7 @@ func(a *App) roomOperationOrigin(id,sessionID string,o collab.Operation,origin s
   // Recording precedes reservation. A busy target or a duplicate delivery
   // remains in the mailbox; do not silently overwrite or replay a run.
   var run collab.RunRecord
-  if a.collabWorkflow!=nil{e=errCollabBusy}else{run,e=a.startCollabLocked(j,p,o.Message.ID)}
+  if a.collabWorkflow!=nil{e=errCollabBusy}else{run,e=a.startCollabLocked(j,p,o.Message.ID,origin,false)}
   if errors.Is(e,errCollabBusy){a.enqueueCollabLocked(pendingCollab{Room:id,Session:sessionID,Message:o.Message.ID,Origin:origin,Policy:a.cfg.PolicyRevision,Expires:time.Now().Add(5*time.Minute)})}
   if e!=nil{return Obj{"message":v,"dispatch":"queued_or_already_reserved","reason":e.Error()},nil}
   return Obj{"message":v,"run":run},nil
