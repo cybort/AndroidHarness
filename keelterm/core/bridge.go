@@ -101,7 +101,10 @@ func startEmbeddedDrainLocked() chan struct{} {
 		defer ticker.Stop()
 		for {
 			a.mu.Lock()
-			n := len(a.running)
+			n := len(a.running) + len(a.collabActive)
+			if a.collabWorkflow != nil {
+				n++
+			}
 			a.mu.Unlock()
 			if n == 0 {
 				break

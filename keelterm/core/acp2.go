@@ -120,7 +120,7 @@ func (v *ACP2) handle(q RPC) {
 			bad("cannot resume while active in preview adapter")
 			return
 		}
-		if filepath.Clean(cwd) != s.Cwd {
+		if !sameWorkspace(cwd, s.Cwd) {
 			bad("workspace mismatch")
 			return
 		}
@@ -318,8 +318,13 @@ func (v *ACP2) startLocked(id string, st *acp2Session, q RPC) {
 			reason = "cancelled"
 			e = nil
 		} else if e != nil {
-			reason = "error"
-			v.a.emit(id, "error", e.Error(), nil)
+			if errors.Is(e, errTokenLimit) {
+				reason = "max_tokens"
+				e = nil
+			} else {
+				reason = "error"
+				v.a.emit(id, "error", e.Error(), nil)
+			}
 		}
 		v.a.mu.Lock()
 		delete(v.a.listeners, id)

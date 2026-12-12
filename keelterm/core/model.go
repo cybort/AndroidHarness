@@ -36,6 +36,16 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 		}
 		defs = append(defs, Obj{"type": "function", "function": Obj{"name": d["name"], "description": d["description"], "parameters": d["inputSchema"]}})
 	}
+	if a.collabToolAvailable(s.ID) {
+		d := collabToolDef()
+		defs = append(defs, Obj{"type": "function", "function": Obj{"name": d["name"], "description": d["description"], "parameters": d["inputSchema"]}})
+	}
+	collabAdvertised := false
+	for _, d := range defs {
+		if str(obj(d["function"])["name"]) == collabToolName {
+			collabAdvertised = true
+		}
+	}
 	for n, t := range imported {
 		if !sessionToolAllowed(c, s, n) {
 			continue
@@ -70,6 +80,12 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 		msgID := uid()
 		m, streamed, e := modelResponse(res, func(kind, text string) { a.emit(s.ID, kind, text, Obj{"messageId": msgID}) })
 		if e != nil {
+			if errors.Is(e, errTokenLimit) && str(m["content"]) != "" {
+				if !streamed {
+					a.emit(s.ID, "assistant", str(m["content"]), Obj{"messageId": msgID})
+				}
+				a.addMessages(s.ID, Obj{"role": "assistant", "content": m["content"]})
+			}
 			return e
 		}
 		clean := Obj{"role": "assistant", "content": m["content"]}
@@ -77,7 +93,12 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 		if len(calls) > 0 {
 			clean["tool_calls"] = calls
 		}
-		messages = append(messages, clean)
+		// Provider continuation state is turn-local. Never add it to durable messages.
+		wireMessage := clean
+		if r, ok := m["reasoning_content"].(string); ok && len(calls) > 0 {
+			wireMessage = Obj{"role": "assistant", "content": m["content"], "tool_calls": calls, "reasoning_content": r}
+		}
+		messages = append(messages, wireMessage)
 		if txt := str(m["content"]); txt != "" && !streamed {
 			a.emit(s.ID, "assistant", txt, Obj{"messageId": msgID})
 		}
@@ -102,6 +123,14 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 			if e == nil {
 				if !sessionToolAllowed(c, s, name) || !sessionToolAllowed(a.config(), s, name) {
 					e = policyError("POLICY_DENIED", "identity or workspace does not permit this tool")
+				} else if name == collabToolName {
+					if !collabAdvertised {
+						e = errors.New("collaboration tool not advertised")
+					} else if ctx.Err() != nil {
+						e = ctx.Err()
+					} else {
+						out, e = a.collabTool(s.ID, "model", args)
+					}
 				} else if t, ok := imported[name]; ok {
 					if !a.liveMCPAllowed(t.client.cfg, t.name, s) {
 						e = policyError("POLICY_DENIED", "MCP authority changed")

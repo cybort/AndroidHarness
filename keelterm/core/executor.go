@@ -102,6 +102,7 @@ func (a *App) backendStatus() Obj {
 	return Obj{"android-saf": Obj{"available": a.saf != nil, "isolation": "user-selected folder plus tool approval"}, "linux-bwrap": Obj{"available": linuxSandboxAvailable(), "isolation": "linux-namespaces-no-workspace", "probe": "binary presence only; launch can fail"}, "fileBroker": Obj{"available": fileBrokerAvailable(), "isolation": "openat2 descriptor containment"}, "native": Obj{"available": true, "isolation": "trusted-host"}, "wazero": Obj{"available": wasmAvailable(), "isolation": "wasm-in-process", "runtime": "wazero v1.12.0 / interpreter / WASI Preview 1", "hostFilesystem": false, "hostNetwork": false, "hostEnvironment": false, "maxConcurrent": 2}}
 }
 func toolBackend(c Config, name string) string {
+	if name==collabToolName{return "collaboration"}
 	if isSandboxBuiltin(name) {
 		return "capability-broker"
 	}

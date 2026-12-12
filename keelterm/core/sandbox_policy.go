@@ -15,6 +15,7 @@ import (
 // Policy v1 is deliberately small. Native host execution is a separately
 // declared trust boundary. No file/network restriction is claimed for it.
 type SandboxPolicy struct {
+	ShadowReview   bool     `json:"shadowReview,omitempty"`
 	TrustedNative  bool     `json:"trustedNative"`
 	TrustedPeers   bool     `json:"trustedPeers"`
 	AllowRemoteMCP bool     `json:"allowRemoteMcp"`
@@ -169,6 +170,11 @@ func (a *App) requestPath(ctx context.Context, s *Session, c Config, op, path, c
 	a.signal()
 	a.mu.Unlock()
 	defer func() { a.mu.Lock(); delete(a.permissions, p.ID); a.signal(); a.mu.Unlock() }()
+	if c.Sandbox.ShadowReview {
+		reviewCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go a.reviewPending(reviewCtx, p, c, op, len(content))
+	}
 	timer := time.NewTimer(2 * time.Minute)
 	defer timer.Stop()
 	var answer string
