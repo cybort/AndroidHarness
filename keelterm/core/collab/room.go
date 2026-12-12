@@ -54,6 +54,7 @@ type Request struct {
  Delivery Delivery `json:"delivery"`
  Content string `json:"content"`
  TaskID string `json:"taskId,omitempty"`
+ TaskRevision uint64 `json:"taskRevision,omitempty"`
  ReplyTo string `json:"replyTo,omitempty"`
 }
 type Envelope struct {
@@ -67,6 +68,8 @@ const (
  Claimed TaskState = "claimed"
  Done TaskState = "done"
  Failed TaskState = "failed"
+ Interrupted TaskState = "interrupted"
+ Cancelled TaskState = "cancelled"
 )
 type TaskSpec struct {
  ID string `json:"id"`
@@ -81,6 +84,7 @@ type Task struct {
  State TaskState `json:"state"`
  Revision uint64 `json:"revision"`
  Result string `json:"result,omitempty"`
+ LeaseUntil int64 `json:"leaseUntil,omitempty"`
 }
 type Room struct {
  mu sync.Mutex
@@ -91,6 +95,7 @@ type Room struct {
  byID map[string]Envelope
  tasks map[string]Task
  runs map[string]RunRecord
+ handoffs map[string]HandoffRecord
  promptIntents int
  sequence uint64
 }
@@ -111,7 +116,7 @@ func New(d Definition)(*Room,error){
  if len(d.Participants)<1||len(d.Participants)>32||len(d.Links)>992||
  d.MaxMessages<1||d.MaxMessages>4096||d.MaxTasks<1||d.MaxTasks>512||
  d.MaxPromptIntents<0||d.MaxPromptIntents>d.MaxMessages{return nil,errors.New("invalid collaboration limits")}
- r:=&Room{definition:d,members:map[string]Participant{},links:map[[2]string]Link{},byID:map[string]Envelope{},tasks:map[string]Task{},runs:map[string]RunRecord{}}
+ r:=&Room{definition:d,members:map[string]Participant{},links:map[[2]string]Link{},byID:map[string]Envelope{},tasks:map[string]Task{},runs:map[string]RunRecord{},handoffs:map[string]HandoffRecord{}}
  seenSessions:=map[string]bool{}
  for _,p:=range d.Participants{
   if !validID(p.ID)||!validID(p.SessionID)||seenSessions[p.SessionID]{return nil,errors.New("invalid or duplicate participant session")}
@@ -148,6 +153,9 @@ func(r *Room)Send(caller string,q Request)(Envelope,error){
   if old.From==caller&&reflect.DeepEqual(old.Request,q){return old,nil}
   return zero,errors.New("conflicting message ID")
  }
+ if q.Kind==Handoff&&q.TaskRevision!=0{
+  t,ok:=r.tasks[q.TaskID];if !ok||t.State!=Claimed||t.Owner!=caller||t.Revision!=q.TaskRevision||!contains(t.Eligible,q.To){return zero,errors.New("invalid or stale handoff offer")}
+ }
  if q.TaskID!=""{
   t,ok:=r.tasks[q.TaskID];if !ok||!taskVisible(t,caller)||!taskVisible(t,q.To){return zero,errors.New("task not visible to both participants")}
  }
@@ -159,6 +167,7 @@ func(r *Room)Send(caller string,q Request)(Envelope,error){
  r.sequence++
  v:=Envelope{Request:q,From:caller,Sequence:r.sequence}
  r.messages=append(r.messages,v);r.byID[q.ID]=v
+ if q.Kind==Handoff&&q.TaskRevision!=0{r.handoffs[q.ID]=HandoffRecord{MessageID:q.ID,TaskID:q.TaskID,From:caller,To:q.To,Revision:q.TaskRevision,State:"offered"}}
  if isInvocation(q.Kind){r.promptIntents++}
  return v,nil
 }
@@ -197,7 +206,7 @@ func(r *Room)Claim(caller,id string,revision uint64)(Task,error){
 func(r *Room)Finish(caller,id string,revision uint64,success bool,result string)(Task,error){
  r.mu.Lock();defer r.mu.Unlock()
  t,ok:=r.tasks[id]
- if !ok||!r.member(caller)||t.Owner!=caller||t.Revision!=revision||t.State!=Claimed||len(result)>16384{return Task{},errors.New("finish rejected or stale revision")}
+ if !ok||!r.member(caller)||t.Owner!=caller||t.Revision!=revision||t.State!=Claimed||t.LeaseUntil!=0||len(result)>16384{return Task{},errors.New("finish rejected or stale revision")}
  t.State=Failed;if success{t.State=Done};t.Result=result;t.Revision++;r.tasks[id]=t;return copyTask(t),nil
 }
 func(r *Room)Task(caller,id string)(Task,error){

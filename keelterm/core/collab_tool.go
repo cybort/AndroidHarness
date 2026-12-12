@@ -10,7 +10,7 @@ import (
  "keelterm/collab"
 )
 const collabToolName="collab_orchestrate"
-func collabToolDef()Obj{return Obj{"name":collabToolName,"description":"Operate only on explicitly authorized collaboration rooms. Use operation JSON: view, send (message/prompt/delegate/handoff/artifact), create/claim/finish task, cancel_run. Prompt and delegate return a queued or reserved run; use view to read results later. Immediate requires a preconfigured directed edge. No permission delegation or arbitrary agent launch.","inputSchema":Obj{"type":"object","properties":Obj{"room":Obj{"type":"string"},"operation":Obj{"type":"string","description":"JSON operation object. Example: {\"kind\":\"view\"} or {\"kind\":\"send\",\"message\":{\"id\":\"unique-id\",\"to\":\"worker\",\"kind\":\"delegate\",\"delivery\":\"immediate\",\"content\":\"review this\"}}"},"required":[]any{"room","operation"},"additionalProperties":false}}}
+func collabToolDef()Obj{return Obj{"name":collabToolName,"description":"Operate only on explicitly authorized collaboration rooms. Use operation JSON: view, send (message/prompt/delegate/handoff/artifact), create/claim/finish/renew/release/expire/cancel_task, handoff_accept/handoff_reject, cancel_run. Prompt and delegate return a queued or reserved run; use view to read results later. Immediate requires a preconfigured directed edge. No permission delegation or arbitrary agent launch.","inputSchema":Obj{"type":"object","properties":Obj{"room":Obj{"type":"string"},"operation":Obj{"type":"string","description":"JSON operation object. Example: {\"kind\":\"view\"} or {\"kind\":\"send\",\"message\":{\"id\":\"unique-id\",\"to\":\"worker\",\"kind\":\"delegate\",\"delivery\":\"immediate\",\"content\":\"review this\"}}"},"required":[]any{"room","operation"},"additionalProperties":false}}}
 func(a *App) roomToolAllowedLocked(j *collab.Journal,sid,origin string)bool{
  d:=j.Definition()
  if !sessionToolAllowed(a.cfg,a.sessions[sid],collabToolName){return false}
@@ -44,8 +44,8 @@ func(a *App) collabTool(sid,origin string,args Obj)(string,error){
   if err==nil&&!a.roomToolAllowedLocked(j,sid,origin){err=errors.New("collaboration tool not authorized")}
   if err==nil{
    p,_:=roomParticipant(j.Definition(),sid)
-   in,ie:=j.Inbox(p,op.Revision,32);tasks,te:=j.Tasks(p);runs,re:=j.Runs(p)
-   if ie!=nil{err=ie}else if te!=nil{err=te}else if re!=nil{err=re}else{v=Obj{"participant":p,"inbox":in,"tasks":tasks,"runs":runs}}
+   in,ie:=j.Inbox(p,op.Revision,32);tasks,te:=j.Tasks(p);runs,re:=j.Runs(p);handoffs,he:=j.Handoffs(p)
+   if ie!=nil{err=ie}else if te!=nil{err=te}else if re!=nil{err=re}else if he!=nil{err=he}else{v=Obj{"participant":p,"inbox":in,"tasks":tasks,"runs":runs,"handoffs":handoffs}}
   }
   a.mu.Unlock();e=err
  }else{v,e=a.roomOperationOrigin(room,sid,op,origin)}

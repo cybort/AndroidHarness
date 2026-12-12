@@ -24,6 +24,7 @@ type Operation struct {
  Success bool `json:"success,omitempty"`
  Result string `json:"result,omitempty"`
  RunState string `json:"runState,omitempty"`
+ At int64 `json:"at,omitempty"`
 }
 type JournalData struct {
  Definition Definition `json:"definition"`
@@ -43,12 +44,16 @@ func deepCopy[T any](v T)(T,error){
 }
 func replay(d JournalData)(*Room,error){
  r,e:=New(d.Definition);if e!=nil{return nil,e}
- if len(d.Operations)>d.Definition.MaxMessages*3+d.Definition.MaxTasks*3{return nil,errors.New("journal operation limit exceeded")}
+ if len(d.Operations)>d.Definition.MaxMessages*4+d.Definition.MaxTasks*32{return nil,errors.New("journal operation limit exceeded")}
  for i,o:=range d.Operations{if _,e=apply(r,o);e!=nil{return nil,fmt.Errorf("journal operation %d: %w",i,e)}}
  return r,nil
 }
 func apply(r *Room,o Operation)(any,error){
  switch o.Kind{
+ case "claim_lease","renew","finish_at","release","expire","cancel_task","requeue":
+  if o.Message!=nil||o.Task!=nil||o.RunState!=""{return nil,errors.New("invalid task transition")};return r.LeaseAction(o)
+ case "handoff_accept","handoff_reject":
+  if o.Message!=nil||o.Task!=nil||o.RunState!=""||o.Result!=""||o.Success{return nil,errors.New("invalid handoff transition")};return r.HandoffAction(o)
  case "reserve":
   if o.Message!=nil||o.Task!=nil||o.Revision!=0||o.Result!=""||o.RunState!=""||o.Success{return nil,errors.New("invalid reservation")};return r.Reserve(o.Caller,o.TaskID)
  case "complete":
@@ -137,4 +142,8 @@ func(j *Journal)Runs(caller string)([]RunRecord,error){
 }
 func(j *Journal)MessageFor(caller,id string)(Envelope,error){
  j.mu.Lock();defer j.mu.Unlock();return j.room.MessageFor(caller,id)
+}
+
+func(j *Journal)Handoffs(caller string)([]HandoffRecord,error){
+ j.mu.Lock();defer j.mu.Unlock();return j.room.Handoffs(caller)
 }

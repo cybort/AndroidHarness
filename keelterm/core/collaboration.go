@@ -7,6 +7,7 @@ import (
  "regexp"
  "sort"
  "strings"
+ "time"
  "keelterm/collab"
 )
 
@@ -66,7 +67,8 @@ func(a *App) roomView(id,sessionID string,after uint64)(Obj,error){
  in,e:=j.Inbox(p,after,128);if e!=nil{return nil,e}
  tasks,e:=j.Tasks(p);if e!=nil{return nil,e}
  runs,e:=j.Runs(p);if e!=nil{return nil,e}
- return Obj{"participant":p,"definition":j.Definition(),"inbox":in,"tasks":tasks,"runs":runs},nil
+ handoffs,e:=j.Handoffs(p);if e!=nil{return nil,e}
+ return Obj{"participant":p,"definition":j.Definition(),"inbox":in,"tasks":tasks,"runs":runs,"handoffs":handoffs},nil
 }
 func roomParticipant(d collab.Definition,sessionID string)(string,error){
  for _,p:=range d.Participants{if p.SessionID==sessionID{return p.ID,nil}}
@@ -87,6 +89,7 @@ func(a *App) roomOperationOrigin(id,sessionID string,o collab.Operation,origin s
  }
  if o.Caller!=""{return nil,errors.New("caller is derived from session")}
  o.Caller=p
+ if o.At!=0||o.RunState!=""{return nil,errors.New("host-owned operation fields")}
  switch o.Kind{
  case "dispatch":
   if origin!="gui"{return nil,errors.New("queued dispatch requires operator confirmation")}
@@ -95,7 +98,12 @@ func(a *App) roomOperationOrigin(id,sessionID string,o collab.Operation,origin s
   m,e:=j.MessageFor(p,o.TaskID);if e!=nil{return nil,e}
   for sid,v:=range a.collabActive{if v.Room==id&&v.Message==m.ID{if cancel:=a.running[sid];cancel!=nil{cancel()};return Obj{"state":"cancelling"},nil}}
   return nil,errors.New("no active run")
- case "send","create","claim","finish":
+ case "claim":o.Kind="claim_lease";o.At=time.Now().Unix()
+ case "finish":o.Kind="finish_at";o.At=time.Now().Unix()
+ case "renew","release","expire","cancel_task","handoff_accept","handoff_reject":o.At=time.Now().Unix()
+ case "requeue":if origin!="gui"{return nil,errors.New("requeue requires operator review of previous side effects")};o.At=time.Now().Unix()
+ case "send":if o.Message!=nil&&o.Message.Kind==collab.Handoff&&(o.Message.TaskID==""||o.Message.TaskRevision==0){return nil,errors.New("handoff requires claimed task and revision")}
+ case "create":
  default:return nil,errors.New("unsupported collaboration operation")
  }
  v,e:=j.Execute(o);if e!=nil{return nil,e};a.signal()
