@@ -154,6 +154,7 @@ func (a *App) forkSession(id, identity string) (*Session, error) {
 	s := clone(old)
 	s.ID = uid()
 	s.ParentSessionID = id
+	s.ReviewCursor = reviewCursor{}
 	s.Title = old.Title + " · fork"
 	s.RemoteID = ""
 	s.Busy = false
@@ -235,6 +236,7 @@ func (a *App) takeoverSession(id, identity string) (*Session, error) {
 		return nil, errors.New("workspace or harness changed")
 	}
 	old := clone(s)
+	s.ReviewCursor = reviewCursor{}
 	s.Profile = p
 	p.ExtraSkills = extras
 	s.Skills = mergedSkills(p.Identity.Skills, extras)
@@ -280,6 +282,13 @@ func identityRestrictions(c Config, s *Session) (*[]string, bool) {
 	}
 	return nil, false
 }
+func sameWorkspace(cwd, root string) bool {
+	if !filepath.IsAbs(cwd) {
+		return false
+	}
+	resolved, e := filepath.EvalSymlinks(filepath.Clean(cwd))
+	return e == nil && resolved == root
+}
 func sessionMCPAllowed(c Config, s *Session, m MCPConfig) bool {
 	allow, ok := identityRestrictions(c, s)
 	if !ok {
@@ -288,10 +297,13 @@ func sessionMCPAllowed(c Config, s *Session, m MCPConfig) bool {
 	if allow == nil {
 		return true
 	}
-	prefix := "mcp_" + m.Name + "_"
+	prefix := mcpPrefix(m.Name)
 	for _, n := range *allow {
-		if strings.HasPrefix(n, prefix) && allowedMCPTool(m, strings.TrimPrefix(n, prefix)) {
-			return true
+		for _, p := range []string{prefix, qualifiedPrefix(m.Name)} {
+			tool := strings.TrimPrefix(n, p)
+			if nameRE.MatchString(tool) && mcpAlias(m.Name, tool) == n && allowedMCPTool(m, tool) {
+				return true
+			}
 		}
 	}
 	return false

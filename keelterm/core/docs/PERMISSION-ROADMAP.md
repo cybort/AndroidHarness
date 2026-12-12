@@ -166,3 +166,23 @@ Audit records: request/decision IDs, origin, normalized resource identifiers, po
 ## v0.5.3-preview implementation checkpoint
 
 Code checkpoint `eb17fd0`: local profiles and immutable session snapshots, default identity, idle local fork/takeover, dual views; global native trust option; tool-channel gating; POSIX literal AST allowlist; Linux descriptor-based read/new-file broker, once/session/path approvals and revocation; restricted HTTPS GET; bounded WASI read-only snapshot; experimental bubblewrap scratch execution; compact audit and permissions GUI. This is a preview, not completion of every security release gate. Still missing full general command capability extraction, full file operation vocabulary and diff writeback, arbitrary process egress mediation, process-tree/resource guarantees, unified Android native registry parity, actual cross-platform enforcement tests and advanced reviewer/identity memory work. Other-platform file backends fail closed. Explicitly trusted host execution remains available without isolation. Path rules bind registered workspace/root identity and relative path; permanent target inode pinning is not implemented. Report CI/device results independently from code or cross-build success.
+
+## Additional optional collaboration workstream (2026-12-11)
+
+See [Collaboration roadmap](COLLABORATION-ROADMAP.md). User requested customizable agent interaction, not a mandatory agent management platform. C0-C4 workstream builds on the identity/workspace/session model and scoped tool sandbox; existing 0.5.4 and 0.6 reviewer priorities remain intact. Coordination messages never confer user authority; no automatic native execution fallback. The initial standalone package is not wired to the runtime or GUI.
+
+### Incremental reviewer preview and migration
+
+Enable sandbox.shadowReview in the shared permissions UI for local file review. This sends the relative path, operation, size, opaque request binding and new user/assistant messages (including current assistant text and proposed tool names) to the configured global numeric HTTP loopback model. No API key, system messages, reasoning fields, raw tool arguments or tool results are included. Text may still contain private data. Common credential patterns are suppressed, without guaranteed secret detection. Only use a trusted local endpoint. One in-flight review per process, 8-second timeout, 16 KiB response. Only a valid, still-pending classification advances the per-session cursor. A fork, takeover or cursor mismatch starts a fresh window. Max 64 messages / 32 KiB, with manual approval on truncation or redaction.
+
+With no rules this is shadow-only. Example sandbox.reviewRules entry for one file (illustrative thresholds, not calibrated):
+
+~~~json
+[{"workspace":"project","identity":"default","operation":"workspace_read","path":"docs/a.md","minimum":{"safety":0.99,"explicitAuthorization":0.98,"correctness":0.97}}]
+~~~
+
+Rules predelegate one-use decisions on matching brokered workspace_read or workspace_create calls for this registered workspace and identity. A matching local model request must cite the current GUI user's message naming the exact relative path. Low risk, explicitly_yes and correct must each independently meet the configured confidence floor. No aggregate or reviewer-issued permission. A later request without fresh user evidence remains manual. Labels are fallible, especially on negation and ambiguous intent. The harness validates provenance and path, not natural-language meaning. No reusable grant, execution backend change or read-to-write escalation. Existing grants and deterministic denials run first. No automated approval for ACP, MCP, snapshots, shell, network or collaboration messages. Audit logs separate classification and policy from execution. Appeals and real-model calibration are outstanding.
+
+Model aliases containing underscores in either MCP component now use mcp-<server byte length>_<server>_<tool>. Update explicit identity allowlists after checking server and tool. Ambiguous legacy names are never automatically reassigned. Plain pairs keep mcp_server_tool. The 64-byte limit remains. Native commands with a nonempty shellAllow must use a supported POSIX shell name. Global trusted native without shellAllow retains its existing behavior.
+
+The operator can test a Linux namespace launch from sandbox settings. The fixed /usr/bin/true command uses the existing bubblewrap backend with a three-second timeout. No command input or native fallback. A successful launch alone does not establish filesystem or network isolation. The passive capabilities view checks installation only.

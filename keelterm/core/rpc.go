@@ -360,7 +360,10 @@ func (a *App) remote(ctx context.Context, s *Session, prompt string) error {
 	} // v1 prompt remains pending until stop reason; cancel explicitly then wait briefly.
 	done := make(chan error, 1)
 	go func() {
-		_, e := p.call(context.Background(), "session/prompt", Obj{"sessionId": p.remoteID, "prompt": []Obj{{"type": "text", "text": text}}})
+		response, e := p.call(context.Background(), "session/prompt", Obj{"sessionId": p.remoteID, "prompt": []Obj{{"type": "text", "text": text}}})
+		if e == nil {
+			e = peerStopError(response)
+		}
 		done <- e
 	}()
 	select {
@@ -446,7 +449,7 @@ func (a *App) serveACP(r io.Reader, w io.Writer) {
 				return
 			}
 			s, e := a.get(sid)
-			if e == nil && s.Cwd != filepath.Clean(str(p["cwd"])) {
+			if e == nil && !sameWorkspace(str(p["cwd"]), s.Cwd) {
 				e = &RPCError{-32602, "workspace mismatch"}
 			}
 			if e == nil {
@@ -498,6 +501,10 @@ func (a *App) serveACP(r io.Reader, w io.Writer) {
 				defer turns.Done()
 				e := a.run(ctx, sid, text)
 				stop := "end_turn"
+				if e == errTokenLimit {
+					stop = "max_tokens"
+					e = nil
+				}
 				if ctx.Err() != nil {
 					stop = "cancelled"
 					e = nil
