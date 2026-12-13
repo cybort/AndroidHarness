@@ -44,17 +44,18 @@ func(a *App) createRoom(d collab.Definition)error{
  if e:=a.validateRoomLocked(d);e!=nil{return e}
  dir:=a.collaborationDir();if e:=os.MkdirAll(dir,0700);e!=nil{return e}
  entries,e:=os.ReadDir(dir);if e!=nil{return e}
- if len(entries)>=32{return errors.New("room limit exhausted")}
+ if liveRoomCount(entries)>=32{return errors.New("room limit exhausted")}
+ if _,e=os.Lstat(a.archivedRoomPath(d.ID));e==nil{return errors.New("room ID is archived; use a new ID")}else if !errors.Is(e,os.ErrNotExist){return e}
  _,e=collab.CreateJournal(filepath.Join(dir,d.ID+".json"),d)
  if e==nil{a.signal()};return e
 }
 func(a *App) roomList()([]Obj,error){
  a.mu.Lock();defer a.mu.Unlock()
  entries,e:=os.ReadDir(a.collaborationDir());if errors.Is(e,os.ErrNotExist){return []Obj{},nil};if e!=nil{return nil,e}
- if len(entries)>32{return nil,errors.New("room directory limit exceeded")}
+ if liveRoomCount(entries)>32{return nil,errors.New("room directory limit exceeded")}
  out:=[]Obj{}
  for _,f:=range entries{
-  if f.IsDir()||!strings.HasSuffix(f.Name(),".json"){continue}
+  if !liveRoomFile(f){continue}
   id:=strings.TrimSuffix(f.Name(),".json")
   j,e:=a.openRoomLocked(id)
   if e!=nil{out=append(out,Obj{"id":id,"available":false,"error":e.Error()});continue}
@@ -111,14 +112,22 @@ func(a *App) roomOperationOrigin(id,sessionID string,o collab.Operation,origin s
  case "create":
  default:return nil,errors.New("unsupported collaboration operation")
  }
+ // Membership and the idempotency lookup are protected by the host lock.
+ // Execute still validates the entire payload, including conflicting ID reuse.
+ duplicate := false
+ if o.Kind=="send"&&o.Message!=nil{_,seen:=j.MessageFor(p,o.Message.ID);duplicate=seen==nil}
  v,e:=j.Execute(o);if e!=nil{return nil,e};a.signal()
- if o.Kind=="cancel_task"{for sid,job:=range a.collabActive{if job.Room==id&&job.TaskID==o.TaskID{if cancel:=a.running[sid];cancel!=nil{cancel()}}}}
+ if o.Kind=="cancel_task"{
+  a.dropPendingCollabLocked(func(q pendingCollab)bool{return q.Room==id&&q.TaskID==o.TaskID})
+  for sid,job:=range a.collabActive{if job.Room==id&&job.TaskID==o.TaskID{if cancel:=a.running[sid];cancel!=nil{cancel()}}}
+ }
  if o.Kind=="send"&&o.Message!=nil&&o.Message.Delivery==collab.Immediate{
+  if duplicate{return Obj{"message":v,"dispatch":"duplicate"},nil}
   // Recording precedes reservation. A busy target or a duplicate delivery
   // remains in the mailbox; do not silently overwrite or replay a run.
   var run collab.RunRecord
   if a.collabWorkflow!=nil{e=errCollabBusy}else{run,e=a.startCollabLocked(j,p,o.Message.ID,origin,false)}
-  if errors.Is(e,errCollabBusy){a.enqueueCollabLocked(pendingCollab{Room:id,Session:sessionID,Message:o.Message.ID,Origin:origin,Policy:a.cfg.PolicyRevision,Expires:time.Now().Add(5*time.Minute)})}
+  if errors.Is(e,errCollabBusy){a.enqueueCollabLocked(pendingCollab{Room:id,Session:sessionID,Message:o.Message.ID,TaskID:o.Message.TaskID,Origin:origin,Policy:a.cfg.PolicyRevision,Expires:time.Now().Add(5*time.Minute)})}
   if e!=nil{return Obj{"message":v,"dispatch":"queued_or_already_reserved","reason":e.Error()},nil}
   return Obj{"message":v,"run":run},nil
  }

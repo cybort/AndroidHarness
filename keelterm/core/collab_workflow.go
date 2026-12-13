@@ -14,7 +14,7 @@ import (
 var errCollabBusy = errors.New("collaboration target or budget busy; request remains queued")
 
 type pendingCollab struct {
-	Room, Session, Message, Origin string
+	Room, Session, Message, Origin, TaskID string
 	Policy                         uint64
 	Expires                        time.Time
 }

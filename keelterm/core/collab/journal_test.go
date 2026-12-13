@@ -1,6 +1,8 @@
 package collab
 
 import (
+ "fmt"
+ "strings"
  "os"
  "path/filepath"
  "testing"
@@ -35,4 +37,96 @@ func TestJournalRejectCorruption(t *testing.T){
  p:=filepath.Join(t.TempDir(),"room.json")
  if e:=os.WriteFile(p,[]byte("{"),0600);e!=nil{t.Fatal(e)}
  if _,e:=OpenJournal(p);e==nil{t.Fatal("corrupt journal accepted")}
+}
+
+func TestJournalConsultationHoldsTerminalOperation(t *testing.T) {
+	d := definition()
+	d.MaxMessages, d.MaxTasks, d.MaxPromptIntents = 5, 1, 3
+	q := func(id string) Operation {
+		return Operation{Kind: "send", Caller: "lead", Message: &Request{ID: id, To: "worker", Kind: Prompt, Content: "test"}}
+	}
+	data := JournalData{Definition: d, Operations: []Operation{
+		q("first"), q("second"),
+		{Kind: "create", Caller: "lead", Task: &TaskSpec{ID: "task", Title: "testing", Eligible: []string{"worker"}}},
+		{Kind: "claim_lease", Caller: "worker", TaskID: "task", Revision: 1, At: 1},
+	}}
+	for revision := uint64(2); len(data.Operations) < journalOperationLimit(d)-2; revision++ {
+		data.Operations = append(data.Operations, Operation{Kind: "renew", Caller: "worker", TaskID: "task", Revision: revision, At: 1})
+	}
+	p := filepath.Join(t.TempDir(), "room.json")
+	if err := saveJournal(p, data); err != nil {
+		t.Fatal(err)
+	}
+	j, err := OpenJournal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = j.Execute(Operation{Kind: "reserve", Caller: "worker", TaskID: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	j, err = OpenJournal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []Operation{q("third"), {Kind: "reserve", Caller: "worker", TaskID: "second"}} {
+		if _, err := j.Execute(op); err == nil || err.Error() != "journal operation limit exhausted" {
+			t.Fatalf("spent terminal slot with %s: %v", op.Kind, err)
+		}
+	}
+	assertJournalTerminal(t, p, j, "first", "success")
+}
+
+func TestJournalConsultationHoldsEscapedTerminalBytes(t *testing.T) {
+	d := definition()
+	d.MaxMessages, d.MaxPromptIntents = 200, 2
+	p := filepath.Join(t.TempDir(), "room.json")
+	result := strings.Repeat("\x00", maxTerminalResultBytes)
+	q := func(id string, kind Kind, content string) Operation {
+		return Operation{Kind: "send", Caller: "lead", Message: &Request{ID: id, To: "worker", Kind: kind, Content: content}}
+	}
+	data := JournalData{Definition: d, Operations: []Operation{q("first", Prompt, "one"), q("second", Prompt, "two")}}
+	for i := 0; i < 169; i++ {
+		data.Operations = append(data.Operations, q(fmt.Sprintf("filler-%d", i), Message, result))
+	}
+	if err := saveJournal(p, data); err != nil {
+		t.Fatal(err)
+	}
+	j, err := OpenJournal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = j.Execute(Operation{Kind: "reserve", Caller: "worker", TaskID: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	// Reopen and pause after reservation: neither may release/consume the held bytes.
+	j, err = OpenJournal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.SetPaused(true); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []Operation{q("overflow", Message, result), {Kind: "reserve", Caller: "worker", TaskID: "second"}} {
+		if _, err := j.Execute(op); err == nil || err.Error() != "room storage budget exhausted" {
+			t.Fatalf("spent terminal bytes with %s: %v", op.Kind, err)
+		}
+	}
+	assertJournalTerminal(t, p, j, "first", result)
+}
+
+func assertJournalTerminal(t *testing.T, p string, j *Journal, id, result string) {
+	t.Helper()
+	// "interrupted" is the longest supported encoded state.
+	op := Operation{Kind: "complete", Caller: "worker", TaskID: id, RunState: "interrupted", Result: result}
+	if _, err := j.Execute(op); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenJournal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := reopened.Runs("worker")
+	if err != nil || len(runs) != 1 || runs[0].MessageID != id || runs[0].State != op.RunState || runs[0].Result != result {
+		t.Fatalf("terminal result was not persisted: count=%d, err=%v", len(runs), err)
+	}
 }

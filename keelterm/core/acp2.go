@@ -360,7 +360,7 @@ func (v *ACP2) shutdown() {
 }
 
 // Used by the client: v2 acknowledges insertion separately from completion.
-func (p *Peer) promptV2(ctx context.Context, text string) error {
+func (p *Peer) promptV2(ctx context.Context, text string, capture *acpResultCapture) error {
 	for {
 		select {
 		case <-p.states:
@@ -374,14 +374,14 @@ drained:
 	defer cancel()
 	ack := make(chan error, 1)
 	go func() {
-		r, e := p.call(callctx, "session/prompt", Obj{"sessionId": p.remoteID, "prompt": []Obj{{"type": "text", "text": text}}, "idempotencyKey": uid()})
+		r, e := p.callCapturing(callctx, "session/prompt", Obj{"sessionId": p.remoteID, "prompt": []Obj{{"type": "text", "text": text}}, "idempotencyKey": uid()}, capture)
 		if e == nil && str(r["messageId"]) == "" {
 			e = errors.New("missing v2 messageId")
 		}
 		ack <- e
 	}()
 	var final Obj
-	acked := false
+	acked, foreground := false, false
 	for {
 		if acked && final != nil {
 			return peerStopError(final)
@@ -397,8 +397,14 @@ drained:
 				continue
 			}
 			u := obj(event["update"])
-			if str(u["state"]) == "idle" {
-				final = u
+			switch str(u["state"]) {
+			case "running", "requires_action":
+				foreground = true
+			case "idle":
+				// A repeated or startup idle snapshot is not a turn boundary.
+				if capture == nil || foreground {
+					final = u
+				}
 			}
 		case <-p.done:
 			return errors.New("ACP process exited")

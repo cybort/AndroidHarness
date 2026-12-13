@@ -26,6 +26,7 @@ type collabJob struct {
 func(a *App) startCollabLocked(j *collab.Journal,caller,id,origin string,allowACP bool)(collab.RunRecord,error){
  if a.collabStopping{return collab.RunRecord{},errors.New("collaboration stopping")}
  m,e:=j.MessageFor(caller,id);if e!=nil{return collab.RunRecord{},e}
+ if e=j.CheckDispatch(m);e!=nil{return collab.RunRecord{},e}
  d:=j.Definition()
  target:=""
  for _,p:=range d.Participants{if p.ID==m.To{target=p.SessionID;break}}
@@ -98,18 +99,9 @@ func(a *App) collabInfer(ctx context.Context,s *Session,c Config,m collab.Envelo
 // Explicit human dispatch to an already registered trusted ACP peer. This
 // is not a sandbox and never an automatic fallback.
 func(a *App) collabACP(ctx context.Context,s *Session,m collab.Envelope)(string,error){
- before,err:=a.get(s.ID);if err!=nil{return "",err}
- err=a.remote(ctx,s,fmt.Sprintf("[Agent-origin collaboration from %s; operator approved dispatch, not blanket permission]\n%s",m.From,m.Content))
+ capture:=&acpResultCapture{}
+ err:=a.remoteCapturing(ctx,s,fmt.Sprintf("[Agent-origin collaboration from %s; operator approved dispatch, not blanket permission]\n%s",m.From,m.Content),capture)
  if err!=nil{return "",err}
- after,err:=a.get(s.ID);if err!=nil{return "",err}
- var out strings.Builder
- if len(after.Events)>=len(before.Events){
-  for _,ev:=range after.Events[len(before.Events):]{
-   if ev.Kind!="assistant"&&ev.Kind!="assistant_chunk"{continue}
-   if out.Len()+len(ev.Text)>16384{left:=16384-out.Len();if left>0{out.WriteString(ev.Text[:left])};break}
-   out.WriteString(ev.Text)
-  }
- }
- if out.Len()==0{return "ACP turn completed; inspect recipient session for actual output",nil}
- return strings.ToValidUTF8(out.String(),""),nil
+ if capture.result==""{return "ACP turn completed; inspect recipient session for actual output",nil}
+ return capture.result,nil
 }

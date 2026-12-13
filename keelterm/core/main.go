@@ -299,6 +299,12 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		}
 		id := str(p["id"])
 		switch path {
+		case "collaboration/archive":
+			if e := a.archiveRoom(str(p["room"])); e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, Obj{"ok": true})
 		case "collaboration/pause":
 			paused, ok := p["paused"].(bool)
 			if !ok {

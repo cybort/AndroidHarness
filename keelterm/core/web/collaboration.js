@@ -8,9 +8,14 @@ $('collaboration').onclick=async()=>{
   dialog('协作 · Rooms / Inbox',async()=>{if(!chosen.value)throw Error('请选择房间');await openCollaboration(chosen.value);return false});
   label('房间',chosen);
   for(const r of rooms.filter(r=>!r.available)){ $('dialogBody').append(el('p',r.id+' · 已停用：'+r.error));if(r.error==='room paused')$('dialogBody').append(btn('恢复 '+r.id,async()=>{try{await api('collaboration/pause',{room:r.id,paused:false});toast('已恢复');$('modal').close();$('collaboration').click()}catch(e){toast(e.message)}}))}
+  for(const r of rooms.filter(r=>!r.available)) $('dialogBody').append(btn('归档 '+r.id,()=>archiveCollaboration(r.id)));
   $('dialogBody').append(btn('新建房间 JSON',()=>newCollaboration()));
  }catch(e){toast(e.message)}
 };
+async function archiveCollaboration(room){
+ if(!confirm('归档会释放房间名额，保留历史文件，并撤销待派发请求和外部凭据。确认？'))return;
+ try{await api('collaboration/archive',{room});$('modal').close();toast('房间已归档');$('collaboration').click()}catch(e){toast(e.message)}
+}
 function newCollaboration(){
  let editor;
  dialog('新建协作房间',async()=>{await api('collaboration/create',JSON.parse(editor.value));toast('房间已创建')});

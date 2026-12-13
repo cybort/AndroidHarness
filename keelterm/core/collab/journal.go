@@ -11,6 +11,36 @@ import (
 )
 
 const maxJournalBytes = 16 << 20
+const maxTerminalResultBytes = 16384
+
+func journalOperationLimit(d Definition) int {
+	return d.MaxMessages*4 + d.MaxTasks*32 + 64
+}
+
+// Each dispatched consultation/workflow needs one more operation to finish.
+// Hold its worst-case JSON bytes as well as its operation slot. A result can
+// require up to six encoded bytes per input byte (e.g. an escaped NUL).
+// Recalculate from replayed state so opening the journal cannot lose the hold.
+func terminalBudget(r *Room) (slots, bytes int) {
+	add := func(caller, kind, id string) {
+		b, _ := json.Marshal(Operation{Caller: caller, Kind: kind, TaskID: id, RunState: "interrupted", Result: "x"})
+		slots++
+		// The placeholder "x" is replaced by the real encoded result and
+		// appending the new event needs a comma.
+		bytes += len(b) + 6*maxTerminalResultBytes
+	}
+	for id, run := range r.runs {
+		if run.State == "reserved" {
+			add(run.To, "complete", id)
+		}
+	}
+	for id, run := range r.workflowRuns {
+		if run.State == "reserved" {
+			add(run.Initiator, "workflow_finish", id)
+		}
+	}
+	return slots, bytes
+}
 
 // Operation is a host-authenticated intent. Journal replay uses precisely
 // the same validators as live mutations. It never schedules a model turn.
@@ -46,7 +76,7 @@ func deepCopy[T any](v T)(T,error){
 }
 func replay(d JournalData)(*Room,error){
  r,e:=New(d.Definition);if e!=nil{return nil,e}
- if len(d.Operations)>d.Definition.MaxMessages*4+d.Definition.MaxTasks*32+64{return nil,errors.New("journal operation limit exceeded")}
+ if len(d.Operations)>journalOperationLimit(d.Definition){return nil,errors.New("journal operation limit exceeded")}
  for i,o:=range d.Operations{if _,e=apply(r,o);e!=nil{return nil,fmt.Errorf("journal operation %d: %w",i,e)}}
  return r,nil
 }
@@ -86,6 +116,9 @@ func apply(r *Room,o Operation)(any,error){
 // point; no external side effects occur as part of this transaction.
 func saveJournal(path string,d JournalData)error{
  b,e:=json.Marshal(d);if e!=nil{return e}
+ return saveJournalBytes(path,b)
+}
+func saveJournalBytes(path string,b []byte)error{
  if len(b)>maxJournalBytes{return errors.New("room storage budget exhausted")}
  f,e:=os.CreateTemp(filepath.Dir(path),".room-");if e!=nil{return e}
  defer os.Remove(f.Name())
@@ -124,9 +157,28 @@ func(j *Journal)Execute(o Operation)(any,error){
  oldCount:=len(r.messages)
  v,e:=apply(r,o);if e!=nil{return nil,e}
  if o.Kind=="send"&&len(r.messages)==oldCount{return v,nil}
+ terminal:=o.Kind=="complete"||o.Kind=="workflow_finish"
+ if terminal {
+  if len(o.Result)>maxTerminalResultBytes{return nil,errors.New("terminal result exceeds budget")}
+  // Only fields consumed by terminal replay can spend the hold.
+  o=Operation{Caller:o.Caller,Kind:o.Kind,TaskID:o.TaskID,RunState:o.RunState,Result:o.Result}
+ }
  d:=JournalData{Definition:j.data.Definition,Paused:j.data.Paused,Operations:append(append([]Operation(nil),j.data.Operations...),o)}
- if len(d.Operations)>d.Definition.MaxMessages*4+d.Definition.MaxTasks*32+64{return nil,errors.New("journal operation limit exhausted")}
- if e=saveJournal(j.path,d);e!=nil{return nil,e}
+ limit:=journalOperationLimit(d.Definition)
+ if len(d.Operations)>limit{return nil,errors.New("journal operation limit exhausted")}
+ b,e:=json.Marshal(d);if e!=nil{return nil,e}
+ if !terminal {
+  // Allow best-effort terminal writes from old journals that predate
+  // holds. New admissions may not spend any outstanding terminal hold.
+  holdSlots,holdBytes:=terminalBudget(r)
+  if len(d.Operations)+holdSlots>limit{return nil,errors.New("journal operation limit exhausted")}
+  // Include the optional pause field even when unset; toggling it later
+  // must not be able to spend space held for a terminal result.
+  pauseBytes:=0
+  if !d.Paused{pauseBytes=len(`,"paused":true`)}
+  if len(b)+holdBytes+pauseBytes>maxJournalBytes{return nil,errors.New("room storage budget exhausted")}
+ }
+ if e=saveJournalBytes(j.path,b);e!=nil{return nil,e}
  j.data=d;j.room=r;return v,nil
 }
 func(j *Journal)Inbox(caller string,after uint64,limit int)([]Envelope,error){

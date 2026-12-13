@@ -1,0 +1,8 @@
+# Collaboration recovery boundaries
+
+- A task cancellation removes pending automatic dispatches linked to that task and requests cancellation of any managed work already running. Dispatch checks the room journal before reserving work, including manual dispatch. Requeue changes the task state but does not revive old requests; send a new request after requeue.
+- An identical message ID and payload return the existing message without renewing or starting automatic dispatch. A conflicting payload is rejected. An unreserved request that is still eligible can be dispatched explicitly by the receiving operator.
+- The local operator can archive obsolete or paused rooms from the Rooms dialog. Active work must finish persisting its terminal record first. Archiving frees one live-room slot, preserves the journal under the collaboration store's archive directory, blocks reuse of the old room ID, and removes pending work and scoped credentials. It is not a delete or a restore operation.
+- Model and scoped MCP room views return byte-bounded pages. Copy the operation in `next.<collection>` to continue that collection. A dedicated collection page returns full individual records; the legacy `revision` cursor applies only to the inbox.
+- New reservations account for terminal-result bytes and one journal event before inference starts. This protects against the journal's logical limits, not unrelated disk failures; old interrupted reservations are never automatically replayed.
+- Explicit ACP consultation results use turn output only. Restored transcript and unrelated sessions are excluded. ACP v2 requires a live foreground-to-idle boundary; if attribution is not reliable, the room does not receive transcript text.
