@@ -105,6 +105,7 @@ type Event struct {
 	At   string `json:"at"`
 }
 type Session struct {
+	ReviewCursor    reviewCursor    `json:"reviewCursor,omitempty"`
 	Profile         *SessionProfile `json:"profile,omitempty"`
 	ParentSessionID string          `json:"parentSessionId,omitempty"`
 	ID              string          `json:"id"`
@@ -120,7 +121,13 @@ type Session struct {
 	Busy            bool            `json:"busy"`
 }
 type App struct {
-	saf embeddedWorkspaceFiles // installed before starting the embedded server
+	collabActive   map[string]collabJob
+	collabPending  []pendingCollab
+	collabWorkflow *workflowJob
+	collabStopping bool
+	collabScopes   map[string]collabScope
+
+	saf         embeddedWorkspaceFiles // installed before starting the embedded server
 	audit       []SandboxAudit
 	grants      map[string]PathGrant
 	mu          sync.Mutex
@@ -295,6 +302,7 @@ func (a *App) begin(id string) (context.Context, error) {
 	return ctx, nil
 }
 func (a *App) end(id string) {
+	defer a.kickCollab()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if f := a.running[id]; f != nil {

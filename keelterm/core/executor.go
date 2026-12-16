@@ -102,6 +102,9 @@ func (a *App) backendStatus() Obj {
 	return Obj{"android-saf": Obj{"available": a.saf != nil, "isolation": "user-selected folder plus tool approval"}, "linux-bwrap": Obj{"available": linuxSandboxAvailable(), "isolation": "linux-namespaces-no-workspace", "probe": "binary presence only; launch can fail"}, "fileBroker": Obj{"available": fileBrokerAvailable(), "isolation": "openat2 descriptor containment"}, "native": Obj{"available": true, "isolation": "trusted-host"}, "wazero": Obj{"available": wasmAvailable(), "isolation": "wasm-in-process", "runtime": "wazero v1.12.0 / interpreter / WASI Preview 1", "hostFilesystem": false, "hostNetwork": false, "hostEnvironment": false, "maxConcurrent": 2}}
 }
 func toolBackend(c Config, name string) string {
+	if name == collabToolName {
+		return "collaboration"
+	}
 	if isSandboxBuiltin(name) {
 		return "capability-broker"
 	}
@@ -114,4 +117,27 @@ func toolBackend(c Config, name string) string {
 		}
 	}
 	return "unknown"
+}
+
+var launchProbeSlot = make(chan struct{}, 1)
+
+// Operator-only. Exercise the actual mount and namespace setup with no
+// caller-controlled command, session data or credentials. Never run on polling.
+func probeLinuxLaunch(parent context.Context) string {
+	if !linuxSandboxAvailable() {
+		return "unsupported"
+	}
+	select {
+	case launchProbeSlot <- struct{}{}:
+		defer func() { <-launchProbeSlot }()
+	default:
+		return "busy"
+	}
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	_, e := executeLinuxSandbox(ctx, Tool{Command: "/usr/bin/true", Backend: "linux-bwrap"}, nil)
+	if e != nil {
+		return "failed"
+	}
+	return "started"
 }

@@ -218,6 +218,14 @@ type importedTool struct {
 	def    Obj
 }
 
+func mcpPrefix(server string) string       { return "mcp_" + server + "_" }
+func qualifiedPrefix(server string) string { return fmt.Sprintf("mcp-%d_%s_", len(server), server) }
+func mcpAlias(server, tool string) string {
+	if strings.ContainsAny(server+tool, "_") {
+		return qualifiedPrefix(server) + tool
+	}
+	return mcpPrefix(server) + tool
+}
 func allowedMCPTool(c MCPConfig, name string) bool {
 	for _, n := range c.Tools {
 		if n == name || n == "*" {
@@ -253,7 +261,7 @@ func (a *App) importMCP(ctx context.Context, s *Session, c Config) (map[string]i
 			if !allowedMCPTool(m, n) || !nameRE.MatchString(n) {
 				continue
 			}
-			alias := "mcp_" + m.Name + "_" + n
+			alias := mcpAlias(m.Name, n)
 			if len(alias) > 64 {
 				continue
 			}

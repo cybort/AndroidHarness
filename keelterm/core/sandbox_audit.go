@@ -13,6 +13,7 @@ import (
 // Compact redacted audit. Deliberately stores no tool arguments, stdout, URLs,
 // credential values, or raw user/reviewer text. Local admin can alter this log.
 type SandboxAudit struct {
+	Review         Obj    `json:"review,omitempty"`
 	ID             string `json:"id"`
 	Session        string `json:"session,omitempty"`
 	Tool           string `json:"tool"`
@@ -39,14 +40,19 @@ func (a *App) auditCall(sid, name, channel, backend string, args Obj, c Config, 
 	v := SandboxAudit{ID: uid(), Session: sid, Tool: name, Channel: channel, Backend: backend, Decision: d, RequestDigest: fmt.Sprintf("%x", sha256.Sum256(b)), PolicyRevision: c.PolicyRevision, At: time.Now().Format(time.RFC3339Nano)}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	_ = a.appendAuditLocked(v)
+}
+func (a *App) appendAuditLocked(v SandboxAudit) error {
 	a.audit = append(a.audit, v)
 	if len(a.audit) > 512 {
 		a.audit = append([]SandboxAudit{}, a.audit[len(a.audit)-512:]...)
 	}
 	if e := writeJSON(filepath.Join(a.dir, "sandbox-audit-"+filepath.Base(a.store)), a.audit); e != nil {
 		fmt.Fprintln(os.Stderr, "sandbox audit write failed:", e)
+		return e
 	}
 	a.signal()
+	return nil
 }
 func (a *App) auditList() []SandboxAudit { a.mu.Lock(); defer a.mu.Unlock(); return clone(a.audit) }
 func (a *App) loadAudit() error {

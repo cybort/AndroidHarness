@@ -59,9 +59,12 @@ func TestModelToolLoopAndPersistence(t *testing.T) {
 		var v Obj
 		_ = json.NewDecoder(r.Body).Decode(&v)
 		if calls == 1 {
-			write(w, Obj{"choices": []Obj{{"message": Obj{"content": nil, "tool_calls": []Obj{{"id": "call1", "type": "function", "function": Obj{"name": "platform_info", "arguments": "{}"}}}}}}})
+			write(w, Obj{"choices": []Obj{{"message": Obj{"content": nil, "reasoning_content": "continuation", "tool_calls": []Obj{{"id": "call1", "type": "function", "function": Obj{"name": "platform_info", "arguments": "{}"}}}}}}})
 		} else {
 			ms := arr(v["messages"])
+			if obj(ms[len(ms)-2])["reasoning_content"] != "continuation" {
+				t.Error("lost tool continuation")
+			}
 			if str(obj(ms[len(ms)-1])["role"]) != "tool" {
 				t.Error("missing tool response")
 			}
@@ -96,6 +99,9 @@ func TestModelToolLoopAndPersistence(t *testing.T) {
 	ss, e := b.get(s.ID)
 	if e != nil || len(ss.Events) != 4 || len(ss.Messages) != 4 || ss.Busy {
 		t.Fatalf("bad persistence %+v %v", ss, e)
+	}
+	if _, ok := ss.Messages[1]["reasoning_content"]; ok {
+		t.Fatal("persisted provider state")
 	}
 }
 func TestSkills(t *testing.T) {

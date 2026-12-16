@@ -116,18 +116,19 @@ func scanRequests(r io.Reader, w *Wire, fn func(RPC)) {
 }
 
 type Peer struct {
-	wire     *Wire
-	cmd      *exec.Cmd
-	mu       sync.Mutex
-	pending  map[string]chan RPC
-	seq      atomic.Int64
-	done     chan struct{}
-	update   func(Obj)
-	load     bool
-	httpMCP  bool
-	remoteID string
-	version  int
-	states   chan Obj
+	wire          *Wire
+	cmd           *exec.Cmd
+	mu            sync.Mutex
+	pending       map[string]chan RPC
+	resultCapture *acpResultCapture // guarded by mu; consumed in scanner order
+	seq           atomic.Int64
+	done          chan struct{}
+	update        func(Obj)
+	load          bool
+	httpMCP       bool
+	remoteID      string
+	version       int
+	states        chan Obj
 }
 
 func startPeer(agent Agent, cwd string, update func(Obj), permission func(Obj) Obj) (*Peer, error) {
@@ -151,6 +152,11 @@ func startPeer(agent Agent, cwd string, update func(Obj), permission func(Obj) O
 		scan(out, func(v RPC) {
 			if v.Method != "" {
 				if v.Method == "session/update" {
+					p.mu.Lock()
+					if p.resultCapture != nil {
+						p.resultCapture.update(v.Params)
+					}
+					p.mu.Unlock()
 					u := obj(v.Params["update"])
 					if str(u["sessionUpdate"]) == "state_update" {
 						select {
@@ -176,6 +182,9 @@ func startPeer(agent Agent, cwd string, update func(Obj), permission func(Obj) O
 			}
 			p.mu.Lock()
 			ch := p.pending[string(v.ID)]
+			if p.resultCapture != nil {
+				p.resultCapture.reply(v)
+			}
 			p.mu.Unlock()
 			if ch != nil {
 				select {
@@ -190,10 +199,22 @@ func startPeer(agent Agent, cwd string, update func(Obj), permission func(Obj) O
 	return p, nil
 }
 func (p *Peer) call(ctx context.Context, m string, params Obj) (Obj, error) {
+	return p.callCapturing(ctx, m, params, nil)
+}
+
+func (p *Peer) callCapturing(ctx context.Context, m string, params Obj, capture *acpResultCapture) (Obj, error) {
 	id := json.RawMessage(fmt.Sprint(p.seq.Add(1)))
 	ch := make(chan RPC, 1)
 	p.mu.Lock()
+	if capture != nil && capture.disarmed {
+		p.mu.Unlock()
+		return nil, context.Canceled
+	}
 	p.pending[string(id)] = ch
+	if capture != nil {
+		capture.rpcID, capture.sessionID, capture.version = string(id), str(params["sessionId"]), p.version
+		p.resultCapture = capture
+	}
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); delete(p.pending, string(id)); p.mu.Unlock() }()
 	if e := p.wire.send(RPC{Version: "2.0", ID: id, Method: m, Params: params}); e != nil {
@@ -213,6 +234,10 @@ func (p *Peer) call(ctx context.Context, m string, params Obj) (Obj, error) {
 }
 func (p *Peer) close() { _ = p.cmd.Process.Kill() }
 func (a *App) remote(ctx context.Context, s *Session, prompt string) error {
+	return a.remoteCapturing(ctx, s, prompt, nil)
+}
+
+func (a *App) remoteCapturing(ctx context.Context, s *Session, prompt string, capture *acpResultCapture) error {
 	c := a.config()
 	restrictions, valid := identityRestrictions(c, s)
 	if !valid || restrictions != nil {
@@ -351,16 +376,29 @@ func (a *App) remote(ctx context.Context, s *Session, prompt string) error {
 		a.mu.Unlock()
 		ready = true
 	}
+	if capture != nil {
+		defer func() {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			capture.finish()
+			if p.resultCapture == capture {
+				p.resultCapture = nil
+			}
+		}()
+	}
 	text := prompt
 	if st := skillText(c, s.Skills); st != "" {
 		text += "\n\n" + st
 	}
 	if p.version == 2 {
-		return p.promptV2(ctx, text)
+		return p.promptV2(ctx, text, capture)
 	} // v1 prompt remains pending until stop reason; cancel explicitly then wait briefly.
 	done := make(chan error, 1)
 	go func() {
-		_, e := p.call(context.Background(), "session/prompt", Obj{"sessionId": p.remoteID, "prompt": []Obj{{"type": "text", "text": text}}})
+		response, e := p.callCapturing(context.Background(), "session/prompt", Obj{"sessionId": p.remoteID, "prompt": []Obj{{"type": "text", "text": text}}}, capture)
+		if e == nil {
+			e = peerStopError(response)
+		}
 		done <- e
 	}()
 	select {
@@ -446,7 +484,7 @@ func (a *App) serveACP(r io.Reader, w io.Writer) {
 				return
 			}
 			s, e := a.get(sid)
-			if e == nil && s.Cwd != filepath.Clean(str(p["cwd"])) {
+			if e == nil && !sameWorkspace(str(p["cwd"]), s.Cwd) {
 				e = &RPCError{-32602, "workspace mismatch"}
 			}
 			if e == nil {
@@ -498,6 +536,10 @@ func (a *App) serveACP(r io.Reader, w io.Writer) {
 				defer turns.Done()
 				e := a.run(ctx, sid, text)
 				stop := "end_turn"
+				if e == errTokenLimit {
+					stop = "max_tokens"
+					e = nil
+				}
 				if ctx.Err() != nil {
 					stop = "cancelled"
 					e = nil

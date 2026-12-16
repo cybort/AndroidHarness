@@ -50,6 +50,7 @@ func readSSE(r io.Reader, fn func(string) error) error {
 	return flush()
 }
 
+var errTokenLimit = errors.New("model reached output token limit")
 var errStreamDone = errors.New("stream done")
 
 func modelResponse(res *http.Response, emit func(string, string)) (Obj, bool, error) {
@@ -71,10 +72,14 @@ func modelResponse(res *http.Response, emit func(string, string)) (Obj, bool, er
 		if len(m) == 0 {
 			return nil, false, errors.New("missing model message")
 		}
+		if obj(choices[0])["finish_reason"] == "length" {
+			return m, false, errTokenLimit
+		}
 		return m, false, nil
 	}
 	var content, reason, buf, reasonBuf strings.Builder
 	calls := map[int]Obj{}
+	limited := false
 	finished := false
 	last := time.Now()
 	total := 0
@@ -110,6 +115,7 @@ func modelResponse(res *http.Response, emit func(string, string)) (Obj, bool, er
 			return nil
 		}
 		choice := obj(choices[0])
+		limited = limited || choice["finish_reason"] == "length"
 		d := obj(choice["delta"])
 		if str(choice["finish_reason"]) != "" {
 			finished = true
@@ -157,6 +163,9 @@ func modelResponse(res *http.Response, emit func(string, string)) (Obj, bool, er
 	m := Obj{"role": "assistant", "content": content.String()}
 	if reason.Len() > 0 {
 		m["reasoning_content"] = reason.String()
+	}
+	if limited {
+		return m, true, errTokenLimit
 	}
 	if len(calls) > 0 {
 		keys := []int{}

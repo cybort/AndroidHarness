@@ -120,7 +120,7 @@ func (v *ACP2) handle(q RPC) {
 			bad("cannot resume while active in preview adapter")
 			return
 		}
-		if filepath.Clean(cwd) != s.Cwd {
+		if !sameWorkspace(cwd, s.Cwd) {
 			bad("workspace mismatch")
 			return
 		}
@@ -318,8 +318,13 @@ func (v *ACP2) startLocked(id string, st *acp2Session, q RPC) {
 			reason = "cancelled"
 			e = nil
 		} else if e != nil {
-			reason = "error"
-			v.a.emit(id, "error", e.Error(), nil)
+			if errors.Is(e, errTokenLimit) {
+				reason = "max_tokens"
+				e = nil
+			} else {
+				reason = "error"
+				v.a.emit(id, "error", e.Error(), nil)
+			}
 		}
 		v.a.mu.Lock()
 		delete(v.a.listeners, id)
@@ -355,7 +360,7 @@ func (v *ACP2) shutdown() {
 }
 
 // Used by the client: v2 acknowledges insertion separately from completion.
-func (p *Peer) promptV2(ctx context.Context, text string) error {
+func (p *Peer) promptV2(ctx context.Context, text string, capture *acpResultCapture) error {
 	for {
 		select {
 		case <-p.states:
@@ -369,24 +374,17 @@ drained:
 	defer cancel()
 	ack := make(chan error, 1)
 	go func() {
-		r, e := p.call(callctx, "session/prompt", Obj{"sessionId": p.remoteID, "prompt": []Obj{{"type": "text", "text": text}}, "idempotencyKey": uid()})
+		r, e := p.callCapturing(callctx, "session/prompt", Obj{"sessionId": p.remoteID, "prompt": []Obj{{"type": "text", "text": text}}, "idempotencyKey": uid()}, capture)
 		if e == nil && str(r["messageId"]) == "" {
 			e = errors.New("missing v2 messageId")
 		}
 		ack <- e
 	}()
 	var final Obj
-	acked := false
+	acked, foreground := false, false
 	for {
 		if acked && final != nil {
-			switch str(final["stopReason"]) {
-			case "error":
-				return fmt.Errorf("ACP turn error: %v", final["error"])
-			case "cancelled":
-				return context.Canceled
-			default:
-				return nil
-			}
+			return peerStopError(final)
 		}
 		select {
 		case e := <-ack:
@@ -399,8 +397,14 @@ drained:
 				continue
 			}
 			u := obj(event["update"])
-			if str(u["state"]) == "idle" {
-				final = u
+			switch str(u["state"]) {
+			case "running", "requires_action":
+				foreground = true
+			case "idle":
+				// A repeated or startup idle snapshot is not a turn boundary.
+				if capture == nil || foreground {
+					final = u
+				}
 			}
 		case <-p.done:
 			return errors.New("ACP process exited")
@@ -427,4 +431,18 @@ drained:
 			}
 		}
 	}
+}
+
+func peerStopError(final Obj) error {
+	switch str(final["stopReason"]) {
+	case "max_tokens":
+		return errTokenLimit
+	case "cancelled":
+		return context.Canceled
+	case "error":
+		return fmt.Errorf("ACP turn error: %v", final["error"])
+	case "refusal", "max_turn_requests":
+		return fmt.Errorf("ACP turn stopped: %s", str(final["stopReason"]))
+	}
+	return nil
 }

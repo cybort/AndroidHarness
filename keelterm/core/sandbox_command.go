@@ -17,7 +17,8 @@ func commandJudge(t Tool, argv []string) error {
 			return errors.New("invalid or oversized argv")
 		}
 	}
-	command := strings.ToLower(strings.TrimSuffix(filepath.Base(t.Command), ".exe"))
+	command := strings.ToLower(filepath.Base(t.Command))
+	command = strings.TrimSuffix(command, ".exe")
 	switch command {
 	case "sh", "bash", "dash", "ash":
 		// Only POSIX -c with exact literal command allowlist is supported. Do not
@@ -26,8 +27,11 @@ func commandJudge(t Tool, argv []string) error {
 			return errors.New("only explicit POSIX shell -c subset supported")
 		}
 		return judgeShell(argv[1], t.ShellAllow)
-	case "zsh", "fish", "ksh", "pwsh", "powershell", "cmd", "busybox":
+	case "sh1", "bash-static", "rbash", "rsh", "yash", "mksh", "pdksh", "ksh93", "csh", "tcsh", "nu", "xonsh", "toybox", "zsh", "fish", "ksh", "pwsh", "powershell", "cmd", "busybox":
 		return errors.New("shell dialect or multiplexer not supported by deterministic judge")
+	}
+	if len(t.ShellAllow) > 0 {
+		return errors.New("explicit shell allowlist requires a supported POSIX shell")
 	}
 	return nil
 }
