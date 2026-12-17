@@ -105,6 +105,7 @@ type Event struct {
 	At   string `json:"at"`
 }
 type Session struct {
+	HistoryRevision uint64          `json:"historyRevision,omitempty"`
 	ReviewCursor    reviewCursor    `json:"reviewCursor,omitempty"`
 	Profile         *SessionProfile `json:"profile,omitempty"`
 	ParentSessionID string          `json:"parentSessionId,omitempty"`
@@ -137,6 +138,7 @@ type App struct {
 	running     map[string]context.CancelFunc
 	peers       map[string]*Peer
 	listeners   map[string]func(Event)
+	acpOwners   map[string]string
 	token       string
 	permissions map[string]*Permission
 	changed     chan struct{}
@@ -148,7 +150,7 @@ type App struct {
 }
 
 func newApp(dir, store string) (*App, error) {
-	a := &App{grants: map[string]PathGrant{}, dir: dir, store: filepath.Join(dir, store), sessions: map[string]*Session{}, running: map[string]context.CancelFunc{}, peers: map[string]*Peer{}, listeners: map[string]func(Event){}, token: uid(), permissions: map[string]*Permission{}, changed: make(chan struct{}), terminals: map[string]*Terminal{}}
+	a := &App{grants: map[string]PathGrant{}, dir: dir, store: filepath.Join(dir, store), acpOwners: map[string]string{}, sessions: map[string]*Session{}, running: map[string]context.CancelFunc{}, peers: map[string]*Peer{}, listeners: map[string]func(Event){}, token: uid(), permissions: map[string]*Permission{}, changed: make(chan struct{}), terminals: map[string]*Terminal{}}
 	b, e := os.ReadFile(filepath.Join(dir, "config.json"))
 	if errors.Is(e, os.ErrNotExist) {
 		a.cfg = defaults(dir)
@@ -288,6 +290,12 @@ func (a *App) addMessages(id string, m ...Obj) {
 func (a *App) begin(id string) (context.Context, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.acpOwners[id] != "" {
+		return nil, errors.New("session attached to ACP; close that connection first")
+	}
+	return a.beginLocked(id)
+}
+func (a *App) beginLocked(id string) (context.Context, error) {
 	s := a.sessions[id]
 	if s == nil {
 		return nil, errors.New("unknown session")

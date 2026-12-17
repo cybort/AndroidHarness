@@ -460,7 +460,7 @@ func (a *App) approveInbound(v any) ([]string, error) {
 }
 
 // GUI-only operations, with the same explicit per-server tool allowlist as the agent loop.
-func (a *App) mcpOperation(ctx context.Context, p Obj) (Obj, error) {
+func (a *App) mcpOperation(ctx context.Context, p Obj) (result Obj, err error) {
 	c := a.config()
 	var found *MCPConfig
 	for _, m := range c.MCPServers {
@@ -474,15 +474,32 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (Obj, error) {
 		return nil, errors.New("MCP server not enabled or trusted transport not authorized")
 	}
 	cwd := a.dir
+	var scoped *Session
 	if id := str(p["id"]); id != "" {
 		s, e := a.get(id)
 		if e != nil {
 			return nil, e
 		}
+		if !sessionMCPAllowed(c, s, *found) {
+			return nil, policyError("POLICY_DENIED", "MCP server outside session scope")
+		}
+		scoped = s
 		cwd = s.Cwd
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	if scoped != nil {
+		scope := bindToolContext(scoped, c)
+		if _, e := a.checkToolContext(ctx, scope); e != nil {
+			return nil, e
+		}
+		defer func() {
+			if _, e := a.checkToolContext(ctx, scope); e != nil {
+				result = nil
+				err = e
+			}
+		}()
+	}
 	m, e := newMCP(ctx, *found, cwd)
 	if e != nil {
 		return nil, e
@@ -503,7 +520,7 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (Obj, error) {
 			if pair[2] == "tools" {
 				filtered := []Obj{}
 				for _, d := range xs {
-					if allowedMCPTool(*found, str(d["name"])) {
+					if allowedMCPTool(*found, str(d["name"])) && (scoped == nil || sessionToolAllowed(c, scoped, mcpAlias(found.Name, str(d["name"])))) {
 						filtered = append(filtered, d)
 					}
 				}
@@ -513,7 +530,7 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (Obj, error) {
 		}
 		return out, nil
 	case "tools/call":
-		if !allowedMCPTool(*found, str(p["name"])) {
+		if !allowedMCPTool(*found, str(p["name"])) || scoped != nil && !sessionToolAllowed(c, scoped, mcpAlias(found.Name, str(p["name"]))) {
 			return nil, errors.New("tool not allowlisted")
 		}
 		if m.modern && m.peer == nil {

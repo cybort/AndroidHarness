@@ -19,6 +19,7 @@ type ACP2 struct {
 	attached map[string]*acp2Session
 	wg       sync.WaitGroup
 	closed   bool
+	owner    string
 }
 type acp2Session struct {
 	active   bool
@@ -28,7 +29,9 @@ type acp2Session struct {
 	closeReq *RPC
 }
 
-func newACP2(a *App, w *Wire) *ACP2 { return &ACP2{a: a, w: w, attached: map[string]*acp2Session{}} }
+func newACP2(a *App, w *Wire) *ACP2 {
+	return &ACP2{a: a, w: w, attached: map[string]*acp2Session{}, owner: uid()}
+}
 func (v *ACP2) initialize(q RPC) {
 	v.w.reply(q.ID, Obj{"protocolVersion": 2, "info": Obj{"name": "keelterm", "version": "0.5.3-preview"}, "capabilities": Obj{"session": Obj{"mcp": Obj{"stdio": Obj{}, "http": Obj{}}}}, "authMethods": []Obj{}}, nil)
 }
@@ -106,7 +109,10 @@ func (v *ACP2) handle(q RPC) {
 				return
 			}
 			sid = s.ID
-			v.a.setInbound(sid, names)
+			if e := v.a.claimACPSession(sid, v.owner, names); e != nil {
+				bad(e.Error())
+				return
+			}
 			v.attached[sid] = &acp2Session{keys: map[string]string{}}
 			v.w.reply(q.ID, Obj{"sessionId": sid}, nil)
 			return
@@ -128,7 +134,10 @@ func (v *ACP2) handle(q RPC) {
 			bad("unsupported replay cursor")
 			return
 		}
-		v.a.setInbound(sid, names)
+		if e := v.a.claimACPSession(sid, v.owner, names); e != nil {
+			bad(e.Error())
+			return
+		}
 		if st == nil {
 			st = &acp2Session{keys: map[string]string{}}
 			v.attached[sid] = st
@@ -213,6 +222,7 @@ func (v *ACP2) handle(q RPC) {
 			v.a.cancel(sid)
 		} else {
 			delete(v.attached, sid)
+			v.a.releaseACPSession(sid, v.owner)
 			v.w.reply(q.ID, Obj{}, nil)
 		}
 	case "$/cancel_request":
@@ -266,7 +276,7 @@ func (v *ACP2) startLocked(id string, st *acp2Session, q RPC) {
 		v.w.reply(q.ID, Obj{"messageId": st.keys[key]}, nil)
 		return
 	}
-	ctx, e := v.a.begin(id)
+	ctx, e := v.a.beginACPSession(id, v.owner)
 	if e != nil {
 		v.w.reply(q.ID, nil, e)
 		return
@@ -336,6 +346,7 @@ func (v *ACP2) startLocked(id string, st *acp2Session, q RPC) {
 		st.active = false
 		if st.closing {
 			delete(v.attached, id)
+			v.a.releaseACPSession(id, v.owner)
 			if st.closeReq != nil {
 				v.w.reply(st.closeReq.ID, Obj{}, nil)
 			}
@@ -357,6 +368,11 @@ func (v *ACP2) shutdown() {
 	}
 	v.mu.Unlock()
 	v.wg.Wait()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for id := range v.attached {
+		v.a.releaseACPSession(id, v.owner)
+	}
 }
 
 // Used by the client: v2 acknowledges insertion separately from completion.
