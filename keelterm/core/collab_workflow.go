@@ -45,6 +45,7 @@ func (a *App) kickCollab() {
 	}
 	for i := 0; i < len(a.collabPending); {
 		p := a.collabPending[i]
+ if a.rewinding[p.Session] {i++; continue}
 		drop := func() { a.collabPending = append(a.collabPending[:i], a.collabPending[i+1:]...) }
 		if p.Policy != a.cfg.PolicyRevision || time.Now().After(p.Expires) {
 			drop()

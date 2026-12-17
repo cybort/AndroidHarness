@@ -11,13 +11,14 @@ type toolContext struct {
 	SessionID        string
 	HistoryRevision  uint64
 	RegistryRevision uint64
+	BindingRevision  uint64
 	Workspace        string
 	Profile          *SessionProfile
 	MCP              []string
 }
 
 func bindToolContext(s *Session, c Config) toolContext {
-	return toolContext{s.ID, s.HistoryRevision, c.PolicyRevision, s.Cwd, s.Profile, clone(s.MCP)}
+	return toolContext{s.ID, s.HistoryRevision, c.PolicyRevision, s.ToolBindingRevision, s.Cwd, s.Profile, clone(s.MCP)}
 }
 
 func (a *App) checkToolContext(ctx context.Context, scope toolContext) (Config, error) {
@@ -27,7 +28,7 @@ func (a *App) checkToolContext(ctx context.Context, scope toolContext) (Config, 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := a.sessions[scope.SessionID]
-	if s == nil || s.HistoryRevision != scope.HistoryRevision || s.Cwd != scope.Workspace || !reflect.DeepEqual(s.Profile, scope.Profile) || !reflect.DeepEqual(s.MCP, scope.MCP) || a.cfg.PolicyRevision != scope.RegistryRevision {
+	if s == nil || s.HistoryRevision != scope.HistoryRevision || s.ToolBindingRevision != scope.BindingRevision || s.Cwd != scope.Workspace || !reflect.DeepEqual(s.Profile, scope.Profile) || !reflect.DeepEqual(s.MCP, scope.MCP) || a.cfg.PolicyRevision != scope.RegistryRevision {
 		return Config{}, policyError("POLICY_DENIED", "session tool context changed")
 	}
 	return clone(a.cfg), nil
@@ -43,20 +44,28 @@ func (a *App) claimACPSession(id, owner string, names []string) error {
 	if s.Busy || a.acpOwners[id] != "" && a.acpOwners[id] != owner {
 		return policyError("POLICY_DENIED", "session busy or attached to another ACP connection")
 	}
-	prior := s.MCP
+	prior, previousRevision := s.MCP, s.ToolBindingRevision
 	s.MCP = clone(names)
+	s.ToolBindingRevision++
 	if err := a.persist(); err != nil {
 		s.MCP = prior
+		s.ToolBindingRevision = previousRevision
 		return err
 	}
 	a.acpOwners[id] = owner
 	return nil
 }
 func (a *App) releaseACPSession(id, owner string) {
+	defer a.kickCollab()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.acpOwners[id] == owner {
+		if s := a.sessions[id]; s != nil {
+			s.MCP = nil
+			s.ToolBindingRevision++
+		}
 		delete(a.acpOwners, id)
+		a.signal()
 	}
 }
 func (a *App) beginACPSession(id, owner string) (context.Context, error) {

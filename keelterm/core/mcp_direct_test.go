@@ -55,7 +55,7 @@ func TestMCPDirectEras(t *testing.T) {
 							if !modern {
 								t.Error("unversioned discovery")
 							}
-							result = Obj{"capabilities": Obj{"tools": Obj{}}, "serverInfo": Obj{"name": "fixture", "version": "1"}}
+							result = Obj{"capabilities": Obj{"tools": Obj{}}, "supportedVersions": []string{modernMCPVersion}}
 						case "initialize":
 							if era != "legacy" {
 								t.Error("unexpected legacy handshake")
@@ -83,6 +83,9 @@ func TestMCPDirectEras(t *testing.T) {
 							}
 						default:
 							t.Error("unexpected method", q.Method)
+						}
+						if modern {
+							result["resultType"] = "complete"
 						}
 						w.Header().Set("Content-Type", "application/json")
 						_ = json.NewEncoder(w).Encode(RPC{Version: "2.0", ID: q.ID, Result: result})
@@ -136,13 +139,13 @@ func TestMCPModernErrorsNeverRepeatToolCall(t *testing.T) {
 				fmt.Fprint(w, `{"jsonrpc":"2.0","id":null,"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2027-03-30"]}}}`)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(RPC{Version: "2.0", ID: q.ID, Result: Obj{"capabilities": Obj{"tools": Obj{}}}})
+			_ = json.NewEncoder(w).Encode(RPC{Version: "2.0", ID: q.ID, Result: Obj{"resultType": "complete", "supportedVersions": []string{modernMCPVersion}, "capabilities": Obj{"tools": Obj{}}}})
 		case "initialize":
 			initialized++
 			w.WriteHeader(500)
 		case "tools/call":
 			calls++
-			w.WriteHeader(502)
+			_ = json.NewEncoder(w).Encode(RPC{Version: "2.0", ID: q.ID, Result: Obj{"resultType": "input_required", "requestState": "not-supported"}})
 		}
 	}))
 	defer h.Close()

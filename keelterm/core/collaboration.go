@@ -84,6 +84,7 @@ func(a *App) roomOperation(id,sessionID string,o collab.Operation)(any,error){
 }
 func(a *App) roomOperationOrigin(id,sessionID string,o collab.Operation,origin string)(any,error){
  a.mu.Lock();defer a.mu.Unlock()
+ if a.rewinding[sessionID] && (origin!="gui" || o.Kind=="dispatch" || o.Kind=="dispatch_acp" || o.Kind=="workflow" || o.Kind=="send"){return nil,errors.New("session rewind in progress")}
  j,e:=a.openRoomLocked(id);if e!=nil{return nil,e}
  d:=j.Definition()
  p,e:=roomParticipant(d,sessionID);if e!=nil{return nil,e}

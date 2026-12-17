@@ -163,6 +163,8 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 				}
 			}
 			if _, guardErr := a.checkToolContext(ctx, scope); guardErr != nil {
+				// Publish only terminal status, never a revoked/cancelled result.
+				a.emit(s.ID, "tool_end", "Tool ended without a usable result", Obj{"id": eventID, "name": name, "error": true, "backend": backend})
 				return guardErr
 			}
 			if e != nil {

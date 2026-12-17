@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,19 +21,22 @@ type ACP2 struct {
 	wg       sync.WaitGroup
 	closed   bool
 	owner    string
+	rewind   bool
 }
 type acp2Session struct {
-	active   bool
-	closing  bool
-	queue    []RPC
-	keys     map[string]string
-	closeReq *RPC
+	active    bool
+	closing   bool
+	queue     []RPC
+	keys      map[string]string
+	closeReq  *RPC
+	rewindReq *RPC
 }
 
 func newACP2(a *App, w *Wire) *ACP2 {
 	return &ACP2{a: a, w: w, attached: map[string]*acp2Session{}, owner: uid()}
 }
 func (v *ACP2) initialize(q RPC) {
+	_, v.rewind = obj(obj(q.Params["capabilities"])["session"])["rewind"].(map[string]any)
 	v.w.reply(q.ID, Obj{"protocolVersion": 2, "info": Obj{"name": "keelterm", "version": "0.5.3-preview"}, "capabilities": Obj{"session": Obj{"mcp": Obj{"stdio": Obj{}, "http": Obj{}}}}, "authMethods": []Obj{}}, nil)
 }
 func (v *ACP2) update(id string, u Obj) {
@@ -122,7 +126,7 @@ func (v *ACP2) handle(q RPC) {
 			missing()
 			return
 		}
-		if s.Busy || st != nil && st.active {
+		if s.Busy || st != nil && (st.active || st.rewindReq != nil) {
 			bad("cannot resume while active in preview adapter")
 			return
 		}
@@ -156,6 +160,7 @@ func (v *ACP2) handle(q RPC) {
 						}
 					}
 					v.update(sid, u)
+					v.announceRewindCursor(sid, ev)
 				}
 			}
 			v.update(sid, Obj{"sessionUpdate": "replay_complete"})
@@ -177,8 +182,10 @@ func (v *ACP2) handle(q RPC) {
 			return
 		}
 		v.w.reply(q.ID, Obj{"sessions": list}, nil)
+	case "session/rewind":
+		v.requestRewind(sid, st, q)
 	case "session/prompt":
-		if st == nil || st.closing {
+		if st == nil || st.closing || st.rewindReq != nil {
 			missing()
 			return
 		}
@@ -189,6 +196,10 @@ func (v *ACP2) handle(q RPC) {
 		}
 		_ = text
 		key := str(p["idempotencyKey"])
+		if key != "" && st.keys[key] == "!" {
+			bad("prompt key was removed by rewind")
+			return
+		}
 		if key != "" && st.keys[key] != "" {
 			v.w.reply(q.ID, Obj{"messageId": st.keys[key]}, nil)
 			return
@@ -211,7 +222,7 @@ func (v *ACP2) handle(q RPC) {
 		v.a.cancel(sid)
 		v.w.reply(q.ID, Obj{}, nil)
 	case "session/close":
-		if st == nil {
+		if st == nil || st.rewindReq != nil {
 			missing()
 			return
 		}
@@ -288,9 +299,10 @@ func (v *ACP2) startLocked(id string, st *acp2Session, q RPC) {
 		return
 	}
 	mid := uid()
-	ev := Event{"user", text, Obj{"messageId": mid}, time.Now().Format(time.RFC3339Nano)}
+	ev := Event{"user", text, Obj{"messageId": mid, "_rewindCursor": uid(), "_rewindSession": id}, time.Now().Format(time.RFC3339Nano)}
 	v.a.mu.Lock()
 	ss := v.a.sessions[id]
+	ev.Data["_rewindMessageIndex"] = strconv.Itoa(len(ss.Messages))
 	ss.Events = append(ss.Events, ev)
 	ss.Messages = append(ss.Messages, Obj{"role": "user", "content": text})
 	ss.Updated = ev.At
@@ -317,6 +329,7 @@ func (v *ACP2) startLocked(id string, st *acp2Session, q RPC) {
 	}
 	st.active = true
 	v.update(id, v2Event(ev, mid))
+	v.announceRewindCursor(id, ev)
 	v.w.reply(q.ID, Obj{"messageId": mid}, nil)
 	v.state(id, "running", "", nil)
 	v.wg.Add(1)
@@ -339,11 +352,19 @@ func (v *ACP2) startLocked(id string, st *acp2Session, q RPC) {
 		v.a.mu.Lock()
 		delete(v.a.listeners, id)
 		v.a.mu.Unlock()
-		v.a.end(id)
 		v.mu.Lock()
+		if st.rewindReq != nil {
+			v.a.mu.Lock()
+			v.a.dropPendingCollabLocked(func(p pendingCollab) bool { return p.Session == id && p.Origin != "gui" })
+			v.a.mu.Unlock()
+		}
+		v.a.end(id)
 		defer v.mu.Unlock()
 		v.state(id, "idle", reason, e)
 		st.active = false
+		if st.rewindReq != nil {
+			v.finishRewind(id, st, *st.rewindReq)
+		}
 		if st.closing {
 			delete(v.attached, id)
 			v.a.releaseACPSession(id, v.owner)

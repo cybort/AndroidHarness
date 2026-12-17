@@ -105,21 +105,22 @@ type Event struct {
 	At   string `json:"at"`
 }
 type Session struct {
-	HistoryRevision uint64          `json:"historyRevision,omitempty"`
-	ReviewCursor    reviewCursor    `json:"reviewCursor,omitempty"`
-	Profile         *SessionProfile `json:"profile,omitempty"`
-	ParentSessionID string          `json:"parentSessionId,omitempty"`
-	ID              string          `json:"id"`
-	Title           string          `json:"title"`
-	Cwd             string          `json:"cwd"`
-	Agent           string          `json:"agent"`
-	MCP             []string        `json:"mcp,omitempty"`
-	RemoteID        string          `json:"remoteId,omitempty"`
-	Skills          []string        `json:"skills"`
-	Events          []Event         `json:"events"`
-	Messages        []Obj           `json:"messages"`
-	Updated         string          `json:"updated"`
-	Busy            bool            `json:"busy"`
+	ToolBindingRevision uint64          `json:"toolBindingRevision,omitempty"`
+	HistoryRevision     uint64          `json:"historyRevision,omitempty"`
+	ReviewCursor        reviewCursor    `json:"reviewCursor,omitempty"`
+	Profile             *SessionProfile `json:"profile,omitempty"`
+	ParentSessionID     string          `json:"parentSessionId,omitempty"`
+	ID                  string          `json:"id"`
+	Title               string          `json:"title"`
+	Cwd                 string          `json:"cwd"`
+	Agent               string          `json:"agent"`
+	MCP                 []string        `json:"mcp,omitempty"`
+	RemoteID            string          `json:"remoteId,omitempty"`
+	Skills              []string        `json:"skills"`
+	Events              []Event         `json:"events"`
+	Messages            []Obj           `json:"messages"`
+	Updated             string          `json:"updated"`
+	Busy                bool            `json:"busy"`
 }
 type App struct {
 	collabActive   map[string]collabJob
@@ -139,6 +140,7 @@ type App struct {
 	peers       map[string]*Peer
 	listeners   map[string]func(Event)
 	acpOwners   map[string]string
+	rewinding   map[string]bool
 	token       string
 	permissions map[string]*Permission
 	changed     chan struct{}
@@ -150,7 +152,7 @@ type App struct {
 }
 
 func newApp(dir, store string) (*App, error) {
-	a := &App{grants: map[string]PathGrant{}, dir: dir, store: filepath.Join(dir, store), acpOwners: map[string]string{}, sessions: map[string]*Session{}, running: map[string]context.CancelFunc{}, peers: map[string]*Peer{}, listeners: map[string]func(Event){}, token: uid(), permissions: map[string]*Permission{}, changed: make(chan struct{}), terminals: map[string]*Terminal{}}
+	a := &App{grants: map[string]PathGrant{}, dir: dir, store: filepath.Join(dir, store), acpOwners: map[string]string{}, rewinding: map[string]bool{}, sessions: map[string]*Session{}, running: map[string]context.CancelFunc{}, peers: map[string]*Peer{}, listeners: map[string]func(Event){}, token: uid(), permissions: map[string]*Permission{}, changed: make(chan struct{}), terminals: map[string]*Terminal{}}
 	b, e := os.ReadFile(filepath.Join(dir, "config.json"))
 	if errors.Is(e, os.ErrNotExist) {
 		a.cfg = defaults(dir)
@@ -175,6 +177,7 @@ func newApp(dir, store string) (*App, error) {
 	}
 	for _, s := range a.sessions {
 		s.Busy = false
+		s.MCP = nil // Inbound ACP selections belong to an attached connection.
 	}
 	if e = a.loadGrants(); e != nil {
 		return nil, e
@@ -354,13 +357,4 @@ func (a *App) run(ctx context.Context, id, prompt string) error {
 		a.emit(id, "error", e.Error(), nil)
 	}
 	return e
-}
-
-func (a *App) setInbound(id string, names []string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if s := a.sessions[id]; s != nil {
-		s.MCP = names
-		_ = a.persist()
-	}
 }

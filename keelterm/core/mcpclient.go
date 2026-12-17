@@ -84,6 +84,14 @@ func newMCP(ctx context.Context, c MCPConfig, cwd string) (*MCPClient, error) {
 			m.close()
 			return nil, errors.New("invalid modern MCP discovery result")
 		}
+		supported := false
+		for _, version := range arr(r["supportedVersions"]) {
+			supported = supported || version == modernMCPVersion
+		}
+		if !supported {
+			m.close()
+			return nil, errors.New("no common modern MCP protocol version")
+		}
 		m.capabilities = obj(r["capabilities"])
 		return m, nil
 	}
@@ -161,7 +169,8 @@ func (m *MCPClient) call(ctx context.Context, method string, params Obj) (Obj, e
 		params = p
 	}
 	if m.peer != nil {
-		return m.peer.call(ctx, method, params)
+		r, e := m.peer.call(ctx, method, params)
+		return m.checkResult(r, e)
 	}
 	id := fmt.Sprint(m.seq.Add(1))
 	v, e := m.request(ctx, "POST", RPC{Version: "2.0", ID: json.RawMessage(id), Method: method, Params: params})
@@ -174,7 +183,16 @@ func (m *MCPClient) call(ctx context.Context, method string, params Obj) (Obj, e
 	if v.Error != nil {
 		return nil, v.Error
 	}
-	return obj(v.Result), nil
+	return m.checkResult(obj(v.Result), nil)
+}
+func (m *MCPClient) checkResult(r Obj, e error) (Obj, error) {
+	if e != nil {
+		return nil, e
+	}
+	if m.modern && str(r["resultType"]) != "complete" {
+		return nil, errors.New("MCP result is incomplete, unsupported, or missing resultType; request was not replayed")
+	}
+	return r, nil
 }
 func (m *MCPClient) notify(ctx context.Context, method string, params Obj) error {
 	if m.peer != nil {
@@ -475,6 +493,7 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (result Obj, err error) {
 	}
 	cwd := a.dir
 	var scoped *Session
+	restricted := false
 	if id := str(p["id"]); id != "" {
 		s, e := a.get(id)
 		if e != nil {
@@ -484,12 +503,16 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (result Obj, err error) {
 			return nil, policyError("POLICY_DENIED", "MCP server outside session scope")
 		}
 		scoped = s
+		if allow, _ := identityRestrictions(c, s); allow != nil {
+			restricted = true
+		}
 		cwd = s.Cwd
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	var scope toolContext
 	if scoped != nil {
-		scope := bindToolContext(scoped, c)
+		scope = bindToolContext(scoped, c)
 		if _, e := a.checkToolContext(ctx, scope); e != nil {
 			return nil, e
 		}
@@ -510,7 +533,7 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (result Obj, err error) {
 	case "inspect":
 		out := Obj{"protocolVersion": m.version, "capabilities": m.capabilities}
 		for _, pair := range [][3]string{{"tools", "tools/list", "tools"}, {"resources", "resources/list", "resources"}, {"resources", "resources/templates/list", "resourceTemplates"}, {"prompts", "prompts/list", "prompts"}} {
-			if m.capabilities[pair[0]] == nil {
+			if m.capabilities[pair[0]] == nil || restricted && pair[0] != "tools" {
 				continue
 			}
 			xs, e := m.list(ctx, pair[1], pair[2])
@@ -544,14 +567,19 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (result Obj, err error) {
 				return nil, errors.New("tool unavailable or invalid")
 			}
 		}
+		if scoped != nil {
+			if _, e := a.checkToolContext(ctx, scope); e != nil {
+				return nil, e
+			}
+		}
 		return m.call(ctx, op, Obj{"name": str(p["name"]), "arguments": obj(p["arguments"])})
 	case "resources/read":
-		if m.capabilities["resources"] == nil {
+		if m.capabilities["resources"] == nil || restricted {
 			return nil, errors.New("resources unsupported")
 		}
 		return m.call(ctx, op, Obj{"uri": str(p["uri"])})
 	case "prompts/get":
-		if m.capabilities["prompts"] == nil {
+		if m.capabilities["prompts"] == nil || restricted {
 			return nil, errors.New("prompts unsupported")
 		}
 		return m.call(ctx, op, Obj{"name": str(p["name"]), "arguments": obj(p["arguments"])})
