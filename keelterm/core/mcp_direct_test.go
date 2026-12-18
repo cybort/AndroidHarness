@@ -49,7 +49,7 @@ func TestMCPDirectEras(t *testing.T) {
 						switch q.Method {
 						case "server/discover":
 							if era == "legacy" {
-								w.WriteHeader(400)
+								_ = json.NewEncoder(w).Encode(RPC{Version: "2.0", ID: q.ID, Error: &RPCError{-32601, "method not found"}})
 								return
 							}
 							if !modern {
@@ -74,10 +74,13 @@ func TestMCPDirectEras(t *testing.T) {
 								t.Error("missing established legacy session")
 							}
 							if q.Method == "tools/list" {
-								result = Obj{"tools": []Obj{{"name": "echo", "inputSchema": Obj{"type": "object"}}}}
+								result = Obj{"tools": []Obj{{"name": "echo", "inputSchema": Obj{"type": "object", "properties": Obj{"optional": Obj{"type": "string", "x-mcp-header": "Optional"}}}}}}
 							} else {
 								if modern && r.Header.Get("Mcp-Name") != "echo" {
 									t.Error("missing tool name header")
+								}
+								if modern && (r.Header.Get("Mcp-Param-Optional") != "" || func() bool { v, ok := obj(q.Params["arguments"])["optional"]; return !ok || v != nil }()) {
+									t.Error("null argument not preserved without header")
 								}
 								result = Obj{"content": []Obj{{"type": "text", "text": obj(q.Params["arguments"])["value"]}}}
 							}
@@ -114,7 +117,7 @@ func TestMCPDirectEras(t *testing.T) {
 				if got["protocolVersion"] != want || len(got["tools"].([]Obj)) != 1 {
 					t.Fatal(got)
 				}
-				got, err = a.mcpOperation(ctx, Obj{"server": "fixture", "operation": "tools/call", "name": "echo", "arguments": Obj{"value": "unique echo"}})
+				got, err = a.mcpOperation(ctx, Obj{"server": "fixture", "operation": "tools/call", "name": "echo", "arguments": Obj{"value": "unique echo", "optional": nil}})
 				if err != nil || !strings.Contains(fmt.Sprint(got), "unique echo") {
 					t.Fatal(got, err)
 				}
@@ -170,5 +173,35 @@ func TestMCPModernErrorsNeverRepeatToolCall(t *testing.T) {
 	defer mu.Unlock()
 	if calls != 1 || initialized != 0 {
 		t.Fatalf("calls=%d initialized=%d", calls, initialized)
+	}
+}
+
+func TestMCPDirectKeelTermLegacyHTTP(t *testing.T) {
+	server := appTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- server.serveGUIContext(ctx, 0, true, func(url string) { ready <- strings.SplitN(url, "#", 2)[0] })
+	}()
+	defer func() { cancel(); <-done }()
+	var url string
+	select {
+	case url = <-ready:
+	case <-ctx.Done():
+		t.Fatal("GUI did not become ready")
+	}
+	t.Setenv("KEELTERM_TEST_PEER_TOKEN", server.config().MCPToken)
+	m, e := newMCP(ctx, MCPConfig{Name: "local", Transport: "http", URL: url + "/mcp", KeyEnv: "KEELTERM_TEST_PEER_TOKEN"}, server.dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer m.close()
+	if m.version != "2025-11-25" {
+		t.Fatalf("got protocol %s", m.version)
+	}
+	if _, e = m.list(ctx, "tools/list", "tools"); e != nil {
+		t.Fatal(e)
 	}
 }

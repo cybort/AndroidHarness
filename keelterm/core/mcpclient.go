@@ -147,6 +147,9 @@ func (m *MCPClient) legacyProbeError(err error) bool {
 	if m.peer != nil {
 		return rpc != nil || errors.Is(err, context.DeadlineExceeded)
 	}
+	if rpc != nil && rpc.Code == -32601 {
+		return true
+	}
 	var status *mcpHTTPError
 	return errors.As(err, &status) && (status.status == 400 || status.status == 404 || status.status == 405 || status.status == 422)
 }

@@ -74,7 +74,7 @@ func setMCPParamHeaders(headers http.Header, fields []mcpHeaderParam, arguments 
 				break
 			}
 		}
-		if !present {
+		if !present || v == nil {
 			continue
 		}
 		var s string

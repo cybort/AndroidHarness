@@ -31,7 +31,17 @@ func uid() string {
 	}
 	return hex.EncodeToString(b)
 }
-func clone[T any](v T) T { b, _ := json.Marshal(v); var out T; _ = json.Unmarshal(b, &out); return out }
+func clone[T any](v T) T {
+	b, _ := json.Marshal(v)
+	var out T
+	_ = json.Unmarshal(b, &out)
+	if src, ok := any(v).(*Session); ok && src != nil {
+		dst := any(out).(*Session)
+		dst.MCP = append([]string(nil), src.MCP...)
+		dst.ToolBindingRevision = src.ToolBindingRevision
+	}
+	return out
+}
 func writeJSON(path string, v any) error {
 	b, e := json.MarshalIndent(v, "", "  ")
 	if e != nil {
@@ -105,7 +115,7 @@ type Event struct {
 	At   string `json:"at"`
 }
 type Session struct {
-	ToolBindingRevision uint64          `json:"toolBindingRevision,omitempty"`
+	ToolBindingRevision uint64          `json:"-"`
 	HistoryRevision     uint64          `json:"historyRevision,omitempty"`
 	ReviewCursor        reviewCursor    `json:"reviewCursor,omitempty"`
 	Profile             *SessionProfile `json:"profile,omitempty"`
@@ -114,7 +124,7 @@ type Session struct {
 	Title               string          `json:"title"`
 	Cwd                 string          `json:"cwd"`
 	Agent               string          `json:"agent"`
-	MCP                 []string        `json:"mcp,omitempty"`
+	MCP                 []string        `json:"-"`
 	RemoteID            string          `json:"remoteId,omitempty"`
 	Skills              []string        `json:"skills"`
 	Events              []Event         `json:"events"`

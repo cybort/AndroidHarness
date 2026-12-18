@@ -163,6 +163,15 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 				}
 			}
 			if _, guardErr := a.checkToolContext(ctx, scope); guardErr != nil {
+				// Preserve earlier accepted replies only on cancellation while
+				// this session and registry are still live. No unmatched calls.
+				if ctx.Err() != nil && len(batch) > 1 {
+					partial := clone(clean)
+					partial["tool_calls"] = calls[:len(batch)-1]
+					if err := a.savePartialToolBatch(scope, append([]Obj{partial}, batch[1:]...)); err != nil {
+						guardErr = err
+					}
+				}
 				// Publish only terminal status, never a revoked/cancelled result.
 				a.emit(s.ID, "tool_end", "Tool ended without a usable result", Obj{"id": eventID, "name": name, "error": true, "backend": backend})
 				return guardErr

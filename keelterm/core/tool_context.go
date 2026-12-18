@@ -27,11 +27,32 @@ func (a *App) checkToolContext(ctx context.Context, scope toolContext) (Config, 
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	s := a.sessions[scope.SessionID]
-	if s == nil || s.HistoryRevision != scope.HistoryRevision || s.ToolBindingRevision != scope.BindingRevision || s.Cwd != scope.Workspace || !reflect.DeepEqual(s.Profile, scope.Profile) || !reflect.DeepEqual(s.MCP, scope.MCP) || a.cfg.PolicyRevision != scope.RegistryRevision {
-		return Config{}, policyError("POLICY_DENIED", "session tool context changed")
+	if err := a.validateToolContextLocked(scope); err != nil {
+		return Config{}, err
 	}
 	return clone(a.cfg), nil
+}
+func (a *App) validateToolContextLocked(scope toolContext) error {
+	s := a.sessions[scope.SessionID]
+	if s == nil || s.HistoryRevision != scope.HistoryRevision || s.ToolBindingRevision != scope.BindingRevision || s.Cwd != scope.Workspace || !reflect.DeepEqual(s.Profile, scope.Profile) || !reflect.DeepEqual(s.MCP, scope.MCP) || a.cfg.PolicyRevision != scope.RegistryRevision {
+		return policyError("POLICY_DENIED", "session tool context changed")
+	}
+	return a.checkStoredSessionLocked(scope.SessionID)
+}
+func (a *App) savePartialToolBatch(scope toolContext, batch []Obj) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.validateToolContextLocked(scope); err != nil {
+		return err
+	}
+	s := a.sessions[scope.SessionID]
+	prior := s.Messages
+	s.Messages = append(s.Messages, batch...)
+	if err := a.persist(); err != nil {
+		s.Messages = prior
+		return err
+	}
+	return nil
 }
 
 func (a *App) claimACPSession(id, owner string, names []string) error {
@@ -44,14 +65,12 @@ func (a *App) claimACPSession(id, owner string, names []string) error {
 	if s.Busy || a.acpOwners[id] != "" && a.acpOwners[id] != owner {
 		return policyError("POLICY_DENIED", "session busy or attached to another ACP connection")
 	}
-	prior, previousRevision := s.MCP, s.ToolBindingRevision
-	s.MCP = clone(names)
-	s.ToolBindingRevision++
-	if err := a.persist(); err != nil {
-		s.MCP = prior
-		s.ToolBindingRevision = previousRevision
-		return err
+	if e := a.checkStoredSessionLocked(id); e != nil {
+		return e
 	}
+	s.MCP = append([]string(nil), names...)
+	s.ToolBindingRevision++
+	a.signal()
 	a.acpOwners[id] = owner
 	return nil
 }
@@ -74,5 +93,15 @@ func (a *App) beginACPSession(id, owner string) (context.Context, error) {
 	if a.acpOwners[id] != owner {
 		return nil, policyError("POLICY_DENIED", "unattached ACP session")
 	}
+	if e := a.checkStoredSessionLocked(id); e != nil {
+		return nil, e
+	}
 	return a.beginLocked(id)
+}
+
+func (a *App) checkStoredSessionLocked(id string) error {
+	if db, ok := a.db.(interface{ verifySession(string) error }); ok {
+		return db.verifySession(id)
+	}
+	return nil
 }

@@ -132,6 +132,38 @@ func (s *sqliteStore) load() (map[string]*Session, error) {
 		s.previous[id] = raw
 	}
 }
+func (s *sqliteStore) verifySession(id string) error {
+	db, e := s.open()
+	if e != nil {
+		return e
+	}
+	defer C.sqlite3_close(db)
+	st, e := sqlPrep(db, "SELECT payload FROM sessions WHERE id=?1")
+	if e != nil {
+		return e
+	}
+	defer C.sqlite3_finalize(st)
+	return s.matches(db, st, id)
+}
+func (s *sqliteStore) matches(db *C.sqlite3, st *C.sqlite3_stmt, id string) error {
+	defer C.sqlite3_reset(st)
+	defer C.sqlite3_clear_bindings(st)
+	sqlBind(st, 1, id)
+	want, exists := s.previous[id]
+	switch C.sqlite3_step(st) {
+	case C.SQLITE_DONE:
+		if !exists {
+			return nil
+		}
+	case C.SQLITE_ROW:
+		if exists && want == C.GoString((*C.char)(unsafe.Pointer(C.sqlite3_column_text(st, 0)))) {
+			return nil
+		}
+	default:
+		return dbErr(db)
+	}
+	return errors.New("session storage changed in another process; reopen the core before retrying")
+}
 func (s *sqliteStore) save(v map[string]*Session) error {
 	db, e := s.open()
 	if e != nil {
@@ -142,6 +174,11 @@ func (s *sqliteStore) save(v map[string]*Session) error {
 		return e
 	}
 	defer sqlExec(db, "ROLLBACK")
+	prior, e := sqlPrep(db, "SELECT payload FROM sessions WHERE id=?1")
+	if e != nil {
+		return e
+	}
+	defer C.sqlite3_finalize(prior)
 	up, e := sqlPrep(db, "INSERT INTO sessions VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload")
 	if e != nil {
 		return e
@@ -163,6 +200,9 @@ func (s *sqliteStore) save(v map[string]*Session) error {
 		if s.previous[id] == raw {
 			continue
 		}
+		if e = s.matches(db, prior, id); e != nil {
+			return e
+		}
 		sqlBind(up, 1, id)
 		sqlBind(up, 2, raw)
 		if C.sqlite3_step(up) != C.SQLITE_DONE {
@@ -174,6 +214,9 @@ func (s *sqliteStore) save(v map[string]*Session) error {
 	for id := range s.previous {
 		if _, ok := v[id]; ok {
 			continue
+		}
+		if e = s.matches(db, prior, id); e != nil {
+			return e
 		}
 		sqlBind(del, 1, id)
 		if C.sqlite3_step(del) != C.SQLITE_DONE {
