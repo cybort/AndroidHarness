@@ -101,6 +101,9 @@ func buildWindow(ctx context.Context, s *Session, path string) reviewWindow {
 	for i := n - 1; i >= start; i-- {
 		m := at(i)
 		role := str(m["role"])
+		if role == "assistant" && m["name"] == "keelterm_schedule" {
+			continue
+		}
 		if role != "user" && role != "assistant" {
 			continue
 		}

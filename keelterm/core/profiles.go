@@ -236,6 +236,9 @@ func (a *App) takeoverSession(id, identity string) (*Session, error) {
 	if cwd != s.Cwd || harness != "local" {
 		return nil, errors.New("workspace or harness changed")
 	}
+	if run := a.scheduleActive; run != nil && run.sid == id {
+		run.cancel()
+	}
 	old := clone(s)
 	s.ReviewCursor = reviewCursor{}
 	s.Profile = p

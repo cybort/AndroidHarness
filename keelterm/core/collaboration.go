@@ -118,6 +118,7 @@ func(a *App) roomOperationOrigin(id,sessionID string,o collab.Operation,origin s
  duplicate := false
  if o.Kind=="send"&&o.Message!=nil{_,seen:=j.MessageFor(p,o.Message.ID);duplicate=seen==nil}
  v,e:=j.Execute(o);if e!=nil{return nil,e};a.signal()
+ a.wakeTaskLocked(id,o.TaskID)
  if o.Kind=="cancel_task"{
   a.dropPendingCollabLocked(func(q pendingCollab)bool{return q.Room==id&&q.TaskID==o.TaskID})
   for sid,job:=range a.collabActive{if job.Room==id&&job.TaskID==o.TaskID{if cancel:=a.running[sid];cancel!=nil{cancel()}}}
@@ -149,6 +150,7 @@ func(a *App) setRoomPaused(id string,paused bool)error{
  if !paused{if e=a.validateRoomLocked(d);e!=nil{return e}}
  if e=j.SetPaused(paused);e!=nil{return e}
  if paused{
+  if run:=a.scheduleActive;run!=nil&&run.job.Spec.Probe!=nil&&run.job.Spec.Probe.Room==id{run.cancel()}
   for i:=0;i<len(a.collabPending);{if a.collabPending[i].Room==id{a.collabPending=append(a.collabPending[:i],a.collabPending[i+1:]...)}else{i++}}
   for sid,job:=range a.collabActive{if job.Room==id{if cancel:=a.running[sid];cancel!=nil{cancel()}}}
   if w:=a.collabWorkflow;w!=nil&&w.Room==id{w.Cancel()}

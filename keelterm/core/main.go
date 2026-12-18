@@ -300,6 +300,10 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		id := str(p["id"])
 		switch path {
 		case "schedule":
+			if str(p["action"]) == "create" && obj(p["spec"])["probe"] != nil && p["approveProbe"] != true {
+				fail(w, errProbeDenied)
+				return
+			}
 			v, e := a.scheduleAction(id, str(p["action"]), str(p["job"]), obj(p["spec"]))
 			if e != nil {
 				fail(w, e)
@@ -492,6 +496,9 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 				if peer := a.peers[id]; peer != nil {
 					peer.close()
 					delete(a.peers, id)
+				}
+				if run := a.scheduleActive; run != nil && run.sid == id {
+					run.cancel()
 				}
 				a.closeTerminals(id)
 				delete(a.sessions, id)

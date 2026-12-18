@@ -11,21 +11,24 @@ import (
 )
 
 type scheduleSpec struct {
-	Prompt  string `json:"prompt"`
-	Seconds int    `json:"seconds"`
+	Probe     *scheduleProbe `json:"probe,omitempty"`
+	Condition *condition     `json:"condition,omitempty"`
+	Prompt    string         `json:"prompt"`
+	Seconds   int            `json:"seconds"`
 }
 type scheduledJob struct {
-	ID        string       `json:"id"`
-	Spec      scheduleSpec `json:"spec"`
-	Binding   string       `json:"binding"`
-	Next      int64        `json:"next"`
-	Paused    bool         `json:"paused"`
-	Run       string       `json:"run,omitempty"`
-	Last      string       `json:"last"`
-	State     Obj          `json:"state,omitempty"`
-	Published string       `json:"published,omitempty"`
-	Runs      uint64       `json:"runs"`
-	Calls     uint64       `json:"calls"`
+	Observation observationState `json:"observation"`
+	ID          string           `json:"id"`
+	Spec        scheduleSpec     `json:"spec"`
+	Binding     string           `json:"binding"`
+	Next        int64            `json:"next"`
+	Paused      bool             `json:"paused"`
+	Run         string           `json:"run,omitempty"`
+	Last        string           `json:"last"`
+	State       Obj              `json:"state,omitempty"`
+	Published   string           `json:"published,omitempty"`
+	Runs        uint64           `json:"runs"`
+	Calls       uint64           `json:"calls"`
 }
 type scheduledRun struct {
 	sid    string
@@ -75,6 +78,12 @@ func (a *App) scheduleAction(sid, action, id string, raw Obj) (any, error) {
 		b, _ := json.Marshal(raw)
 		if strictScheduleJSON(string(b), &spec) != nil || len(jobs) >= 16 || strings.TrimSpace(spec.Prompt) == "" || len(spec.Prompt) > 8192 || spec.Seconds < 10 || spec.Seconds > 2592000 {
 			return nil, errors.New("invalid schedule (max 16 per session, 10–2592000 seconds, 1–8192 prompt bytes)")
+		}
+		if len(b) > 16384 {
+			return nil, errProbeSchema
+		}
+		if _, _, e := a.authorizeProbeLocked(s, spec); e != nil {
+			return nil, e
 		}
 		model := scheduleModel(s, a.cfg)
 		if model.BaseURL == "" || model.Name == "" {
@@ -181,7 +190,28 @@ func (a *App) scheduleTick(parent context.Context, now int64) {
 		return
 	}
 	defer r.cancel()
-	data, _ := json.Marshal(Obj{"task": r.job.Spec.Prompt, "checkpoint": r.job.State})
+	request := Obj{"task": r.job.Spec.Prompt, "checkpoint": r.job.State}
+	if p := r.job.Spec.Probe; p != nil {
+		data, e := a.probeSchedule(ctx, r)
+		a.auditCall(r.sid, p.Tool, "schedule", "probe", Obj{"id": r.job.ID, "run": r.job.Run}, a.config(), e)
+		if e != nil {
+			a.finishSchedule(ctx, r, scheduleCommit{}, "", e)
+			return
+		}
+		if !r.job.observe(data, now) {
+			a.finishSchedule(ctx, r, scheduleCommit{Mode: "skipped"}, "", nil)
+			return
+		}
+		request["observation"] = data
+	}
+	a.mu.Lock()
+	live := a.probeLiveLocked(r)
+	a.mu.Unlock()
+	if !live || ctx.Err() != nil {
+		a.finishSchedule(ctx, r, scheduleCommit{}, "", errProbeDenied)
+		return
+	}
+	data, _ := json.Marshal(request)
 	r.job.Calls++
 	v, e := scheduleInference(ctx, r.model, string(data))
 	a.finishSchedule(ctx, r, v, string(data), e)
@@ -193,6 +223,7 @@ func (a *App) finishSchedule(ctx context.Context, r *scheduledRun, v scheduleCom
 	if a.scheduleActive != r {
 		return
 	}
+	live := err != nil || a.probeLiveLocked(r)
 	a.scheduleActive = nil
 	s := a.sessions[r.sid]
 	if s == nil {
@@ -212,9 +243,13 @@ func (a *App) finishSchedule(ctx context.Context, r *scheduledRun, v scheduleCom
 		j.Last = "stale"
 	case ctx.Err() != nil || s.Busy || len(s.Messages) != r.count || a.acpOwners[r.sid] != "":
 		j.Last = "cancelled"
+	case !live || errors.Is(err, errProbeDenied):
+		j.Last = "revoked"
+		j.Paused = true
 	case err != nil:
 		j.Last = "failed"
 	default:
+		j.Observation = r.job.Observation
 		j.Last = v.Mode
 		switch v.Mode {
 		case "checkpoint":
@@ -234,7 +269,7 @@ func (a *App) finishSchedule(ctx context.Context, r *scheduledRun, v scheduleCom
 			}
 			j.Published = digest
 			text := "[Scheduled " + j.ID + " / " + v.Mode + " · untrusted report]\n" + report
-			s.Messages = append(s.Messages, Obj{"role": "assistant", "content": text})
+			s.Messages = append(s.Messages, Obj{"role": "assistant", "content": text, "name": "keelterm_schedule"})
 			s.Updated = time.Now().Format(time.RFC3339Nano)
 			s.Events = append(s.Events, Event{Kind: "scheduled", At: s.Updated, Text: text, Data: Obj{"scheduleId": j.ID, "notify": v.Notify || v.Mode == "escalate"}})
 		}
