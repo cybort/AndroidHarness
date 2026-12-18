@@ -186,3 +186,7 @@ Rules predelegate one-use decisions on matching brokered workspace_read or works
 Model aliases containing underscores in either MCP component now use mcp-<server byte length>_<server>_<tool>. Update explicit identity allowlists after checking server and tool. Ambiguous legacy names are never automatically reassigned. Plain pairs keep mcp_server_tool. The 64-byte limit remains. Native commands with a nonempty shellAllow must use a supported POSIX shell name. Global trusted native without shellAllow retains its existing behavior.
 
 The operator can test a Linux namespace launch from sandbox settings. The fixed /usr/bin/true command uses the existing bubblewrap backend with a three-second timeout. No command input or native fallback. A successful launch alone does not establish filesystem or network isolation. The passive capabilities view checks installation only.
+
+## Scheduled work
+
+See [S1–S7](SCHEDULED-PROMPTS.md) for background execution and context retention.

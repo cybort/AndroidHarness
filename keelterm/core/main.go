@@ -250,7 +250,13 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 					if s.Profile != nil {
 						name = s.Profile.Identity.Name
 					}
-					list = append(list, Obj{"id": s.ID, "title": s.Title, "agent": s.Agent, "identityId": identity, "identityName": name, "workspaceId": ws, "updated": s.Updated, "busy": s.Busy})
+					var notices []string
+					for _, job := range s.Schedules {
+						if job.Notice != "" {
+							notices = append(notices, job.Notice)
+						}
+					}
+					list = append(list, Obj{"scheduleNotices": notices, "id": s.ID, "title": s.Title, "agent": s.Agent, "identityId": identity, "identityName": name, "workspaceId": ws, "updated": s.Updated, "busy": s.Busy})
 				}
 				a.mu.Unlock()
 				sort.Slice(list, func(i, j int) bool { return str(list[i]["updated"]) > str(list[j]["updated"]) })
@@ -299,6 +305,23 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		}
 		id := str(p["id"])
 		switch path {
+		case "schedule":
+			hasProbe := false
+			for k, v := range obj(p["spec"]) {
+				if strings.EqualFold(k, "probe") && v != nil {
+					hasProbe = true
+				}
+			}
+			if str(p["action"]) == "create" && hasProbe && p["approveProbe"] != true {
+				fail(w, errProbeDenied)
+				return
+			}
+			v, e := a.scheduleAction(id, str(p["action"]), str(p["job"]), obj(p["spec"]))
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, v)
 		case "collaboration/archive":
 			if e := a.archiveRoom(str(p["room"])); e != nil {
 				fail(w, e)
@@ -486,6 +509,9 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 					peer.close()
 					delete(a.peers, id)
 				}
+				if run := a.scheduleActive; run != nil && run.sid == id {
+					run.cancel()
+				}
 				a.closeTerminals(id)
 				delete(a.sessions, id)
 				e = a.persist()
@@ -612,6 +638,9 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 	if ready != nil {
 		ready(origin)
 	}
+	scheduleCtx, cancelSchedules := context.WithCancel(ctx)
+	scheduleDone := make(chan struct{})
+	go func() { defer close(scheduleDone); a.scheduleLoop(scheduleCtx) }()
 	stop := make(chan struct{})
 	cleanup := make(chan struct{})
 	go func() {
@@ -620,6 +649,7 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		case <-ctx.Done():
 		case <-stop:
 		}
+		cancelSchedules()
 		gate.Lock()
 		accepting = false
 		gate.Unlock()
@@ -645,6 +675,7 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		}
 		a.mu.Unlock()
 		requests.Wait()
+		<-scheduleDone
 		// A request admitted before shutdown may have begun its detached turn
 		// after the first sweep. No further requests can begin one now.
 		a.mu.Lock()

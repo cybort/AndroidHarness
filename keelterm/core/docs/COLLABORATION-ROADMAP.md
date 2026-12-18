@@ -75,3 +75,7 @@ Adds bounded per-room atomic JSON journal with validated replay, write-before-pu
 ### C3 bounded templates
 
 Room JSON accepts workflow template "pipeline" (one pass), "round_robin" (at least two steps), or "review" (two distinct recipients). Set rounds to a fixed positive count, default one. See examples/collaboration/code-review.json. Each step receives the original input and its predecessor's untrusted result, including across rounds. Templates cannot specify dependsOn. Omit template and rounds for a custom DAG. The operator approves this data flow when configuring the room. Execution stays serial, with at most 16 expanded steps, ordinary route checks, prompt/message budgets, and no automatic retries. Review is advisory, without tool permissions. Start via the existing workflow operation in the Rooms UI or collab_orchestrate.
+
+## Scheduled work
+
+See [S1–S7](SCHEDULED-PROMPTS.md) for background execution and context retention.

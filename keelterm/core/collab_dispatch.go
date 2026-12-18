@@ -39,6 +39,7 @@ func(a *App) startCollabLocked(j *collab.Journal,caller,id,origin string,allowAC
  // inference at a time per App. Existing ordinary user turns remain independent.
  if len(a.collabActive)>0{return collab.RunRecord{},errCollabBusy}
  v,e:=j.Execute(collab.Operation{Caller:caller,Kind:"reserve",TaskID:id});if e!=nil{return collab.RunRecord{},e}
+ a.preemptScheduleLocked()
  ctx,cancel:=context.WithTimeout(context.Background(),3*time.Minute)
  s.Busy=true;a.running[target]=cancel
  if a.collabActive==nil{a.collabActive=map[string]collabJob{}}

@@ -68,6 +68,9 @@ func (a *App) claimACPSession(id, owner string, names []string) error {
 	if e := a.checkStoredSessionLocked(id); e != nil {
 		return e
 	}
+	if r := a.scheduleActive; r != nil && r.sid == id {
+		r.cancel()
+	}
 	s.MCP = append([]string(nil), names...)
 	s.ToolBindingRevision++
 	a.signal()

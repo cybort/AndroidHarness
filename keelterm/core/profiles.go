@@ -154,6 +154,7 @@ func (a *App) forkSession(id, identity string) (*Session, error) {
 	s := clone(old)
 	s.ID = uid()
 	s.ParentSessionID = id
+	s.Schedules = nil
 	s.ReviewCursor = reviewCursor{}
 	s.Title = old.Title + " · fork"
 	s.RemoteID = ""
@@ -234,6 +235,9 @@ func (a *App) takeoverSession(id, identity string) (*Session, error) {
 	}
 	if cwd != s.Cwd || harness != "local" {
 		return nil, errors.New("workspace or harness changed")
+	}
+	if run := a.scheduleActive; run != nil && run.sid == id {
+		run.cancel()
 	}
 	old := clone(s)
 	s.ReviewCursor = reviewCursor{}
