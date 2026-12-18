@@ -110,3 +110,7 @@ drops queued prompts, and removes later conversation history, not files,
 commands, network effects, or prior collaboration journal records. A session
 with independent active collaboration that it started must drain that work
 before rewind can proceed. V1 does not expose rewind.
+
+## Scheduled prompts
+
+See [the P0–P2 roadmap and execution contract](docs/SCHEDULED-PROMPTS.md).
