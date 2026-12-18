@@ -11,12 +11,16 @@ import (
 )
 
 type scheduleSpec struct {
-	Probe     *scheduleProbe `json:"probe,omitempty"`
-	Condition *condition     `json:"condition,omitempty"`
-	Prompt    string         `json:"prompt"`
-	Seconds   int            `json:"seconds"`
+	MaxSeconds int            `json:"maxSeconds,omitempty"`
+	MaxCalls   uint64         `json:"maxCalls,omitempty"`
+	Timeout    int            `json:"timeoutSeconds,omitempty"`
+	Probe      *scheduleProbe `json:"probe,omitempty"`
+	Condition  *condition     `json:"condition,omitempty"`
+	Prompt     string         `json:"prompt"`
+	Seconds    int            `json:"seconds"`
 }
 type scheduledJob struct {
+	Metrics     scheduleMetrics  `json:"metrics"`
 	Observation observationState `json:"observation"`
 	ID          string           `json:"id"`
 	Spec        scheduleSpec     `json:"spec"`
@@ -26,17 +30,22 @@ type scheduledJob struct {
 	Run         string           `json:"run,omitempty"`
 	Last        string           `json:"last"`
 	State       Obj              `json:"state,omitempty"`
+	Notice      string           `json:"notice,omitempty"`
 	Published   string           `json:"published,omitempty"`
 	Runs        uint64           `json:"runs"`
 	Calls       uint64           `json:"calls"`
 }
 type scheduledRun struct {
-	sid    string
-	job    scheduledJob
-	model  Model
-	cancel context.CancelFunc
-	scope  toolContext
-	count  int
+	superseded bool
+	tick       int64
+	started    time.Time
+	usage      *scheduleUsage
+	sid        string
+	job        scheduledJob
+	model      Model
+	cancel     context.CancelFunc
+	scope      toolContext
+	count      int
 }
 
 func scheduleBinding(s *Session, c Config) string {
@@ -79,6 +88,9 @@ func (a *App) scheduleAction(sid, action, id string, raw Obj) (any, error) {
 		if strictScheduleJSON(string(b), &spec) != nil || len(jobs) >= 16 || strings.TrimSpace(spec.Prompt) == "" || len(spec.Prompt) > 8192 || spec.Seconds < 10 || spec.Seconds > 2592000 {
 			return nil, errors.New("invalid schedule (max 16 per session, 10–2592000 seconds, 1–8192 prompt bytes)")
 		}
+		if spec.MaxSeconds != 0 && (spec.MaxSeconds < spec.Seconds || spec.MaxSeconds > 2592000) || spec.Timeout < 0 || spec.Timeout > 300 || spec.MaxCalls > 1000000 {
+			return nil, errors.New("invalid schedule budget")
+		}
 		if len(b) > 16384 {
 			return nil, errProbeSchema
 		}
@@ -98,6 +110,9 @@ func (a *App) scheduleAction(sid, action, id string, raw Obj) (any, error) {
 	case "remove":
 		delete(jobs, id)
 	case "resume", "now":
+		if j.Spec.MaxCalls > 0 && j.Calls >= j.Spec.MaxCalls {
+			return nil, errors.New("model budget exhausted; create a new schedule")
+		}
 		if j.Run != "" || j.Binding != scheduleBinding(s, a.cfg) {
 			return nil, errors.New("running or stale schedule; recreate if binding changed")
 		}
@@ -131,8 +146,8 @@ func (a *App) scheduleLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-t.C:
-			a.scheduleTick(ctx, now.Unix())
+		case <-t.C:
+			a.scheduleTick(ctx, time.Now().Unix())
 		}
 	}
 }
@@ -142,7 +157,7 @@ func (a *App) scheduleLoop(ctx context.Context) {
 func (a *App) reserveSchedule(parent context.Context, now int64) (*scheduledRun, context.Context) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if parent.Err() != nil || a.collabStopping || a.scheduleActive != nil {
+	if parent.Err() != nil || a.collabStopping || a.scheduleActive != nil || len(a.running) > 0 || a.collabWorkflow != nil || len(a.collabActive) > 0 {
 		return nil, nil
 	}
 	var s *Session
@@ -162,6 +177,12 @@ func (a *App) reserveSchedule(parent context.Context, now int64) (*scheduledRun,
 		return nil, nil
 	}
 	old := *job
+	if job.Spec.MaxCalls > 0 && job.Calls >= job.Spec.MaxCalls {
+		job.Paused = true
+		job.Last = "budget"
+		_ = a.persist()
+		return nil, nil
+	}
 	if job.Binding != scheduleBinding(s, a.cfg) || a.checkStoredSessionLocked(s.ID) != nil {
 		job.Last = "stale"
 		job.Paused = true
@@ -178,8 +199,12 @@ func (a *App) reserveSchedule(parent context.Context, now int64) (*scheduledRun,
 		job.Last = "storage_error"
 		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
-	r := &scheduledRun{sid: s.ID, job: clone(*job), model: scheduleModel(s, a.cfg), scope: bindToolContext(s, a.cfg), count: len(s.Messages), cancel: cancel}
+	seconds := job.Spec.Timeout
+	if seconds == 0 {
+		seconds = 90
+	}
+	ctx, cancel := context.WithTimeout(parent, time.Duration(seconds)*time.Second)
+	r := &scheduledRun{tick: now, started: time.Now(), sid: s.ID, job: clone(*job), model: scheduleModel(s, a.cfg), scope: bindToolContext(s, a.cfg), count: len(s.Messages), cancel: cancel}
 	a.scheduleActive = r
 	return r, ctx
 }
@@ -190,7 +215,7 @@ func (a *App) scheduleTick(parent context.Context, now int64) {
 		return
 	}
 	defer r.cancel()
-	request := Obj{"task": r.job.Spec.Prompt, "checkpoint": r.job.State}
+	request := scheduleInput{Task: r.job.Spec.Prompt, Checkpoint: r.job.State}
 	if p := r.job.Spec.Probe; p != nil {
 		data, e := a.probeSchedule(ctx, r)
 		a.auditCall(r.sid, p.Tool, "schedule", "probe", Obj{"id": r.job.ID, "run": r.job.Run}, a.config(), e)
@@ -202,19 +227,15 @@ func (a *App) scheduleTick(parent context.Context, now int64) {
 			a.finishSchedule(ctx, r, scheduleCommit{Mode: "skipped"}, "", nil)
 			return
 		}
-		request["observation"] = data
+		request.Observation = data
 	}
-	a.mu.Lock()
-	live := a.probeLiveLocked(r)
-	a.mu.Unlock()
-	if !live || ctx.Err() != nil {
+	if !a.admitScheduleModel(ctx, r) {
 		a.finishSchedule(ctx, r, scheduleCommit{}, "", errProbeDenied)
 		return
 	}
-	data, _ := json.Marshal(request)
-	r.job.Calls++
-	v, e := scheduleInference(ctx, r.model, string(data))
-	a.finishSchedule(ctx, r, v, string(data), e)
+	data := request.encode()
+	v, e := scheduleInference(ctx, r, data)
+	a.finishSchedule(ctx, r, v, data, e)
 }
 
 func (a *App) finishSchedule(ctx context.Context, r *scheduledRun, v scheduleCommit, input string, err error) {
@@ -241,8 +262,13 @@ func (a *App) finishSchedule(ctx context.Context, r *scheduledRun, v scheduleCom
 	case j.Binding != scheduleBinding(s, a.cfg) || a.validateToolContextLocked(r.scope) != nil:
 		j.Paused = true
 		j.Last = "stale"
+	case ctx.Err() == context.DeadlineExceeded:
+		j.Last = "timeout"
 	case ctx.Err() != nil || s.Busy || len(s.Messages) != r.count || a.acpOwners[r.sid] != "":
 		j.Last = "cancelled"
+	case r.superseded:
+		j.Last = "superseded"
+		j.Next = 0
 	case !live || errors.Is(err, errProbeDenied):
 		j.Last = "revoked"
 		j.Paused = true
@@ -268,12 +294,16 @@ func (a *App) finishSchedule(ctx context.Context, r *scheduledRun, v scheduleCom
 				break
 			}
 			j.Published = digest
+			if v.Notify || v.Mode == "escalate" {
+				j.Notice = r.job.Run
+			}
 			text := "[Scheduled " + j.ID + " / " + v.Mode + " · untrusted report]\n" + report
 			s.Messages = append(s.Messages, Obj{"role": "assistant", "content": text, "name": "keelterm_schedule"})
 			s.Updated = time.Now().Format(time.RFC3339Nano)
 			s.Events = append(s.Events, Event{Kind: "scheduled", At: s.Updated, Text: text, Data: Obj{"scheduleId": j.ID, "notify": v.Notify || v.Mode == "escalate"}})
 		}
 	}
+	j.delayNext(r, prior)
 	if e := a.persist(); e != nil {
 		*s = old
 		*j = prior

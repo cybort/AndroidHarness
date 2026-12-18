@@ -118,3 +118,29 @@ func TestScheduledHTTPSPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestScheduledTaskChangesDuringInference(t *testing.T) {
+	a, lead, worker, _ := collabFixture(t, "http://localhost:1")
+	task, e := a.roomOperation("room", lead.ID, collab.Operation{Kind: "create", Task: &collab.TaskSpec{ID: "y", Title: "y", Eligible: []string{"worker"}}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	j := newJob(t, a, lead.ID, Obj{"probe": Obj{"tool": "collab_task", "room": "room", "task": "y", "fields": []string{"state"}}, "condition": Obj{"op": "exists", "field": "state"}})
+	r, ctx := a.reserveSchedule(context.Background(), j.Next)
+	if r == nil {
+		t.Fatal("reservation")
+	}
+	defer r.cancel()
+	data, e := a.probeSchedule(ctx, r)
+	if e != nil || !r.job.observe(data, j.Next) {
+		t.Fatal(data, e)
+	}
+	if _, e = a.roomOperation("room", worker.ID, collab.Operation{Kind: "claim", TaskID: "y", Revision: task.(collab.Task).Revision}); e != nil {
+		t.Fatal(e)
+	}
+	a.finishSchedule(ctx, r, scheduleCommit{Mode: "summary", Content: "stale"}, "", nil)
+	got := a.sessions[lead.ID].Schedules[j.ID]
+	if got.Last != "superseded" || got.Next != 0 || got.Paused || len(a.sessions[lead.ID].Messages) > 0 {
+		t.Fatal(got)
+	}
+}

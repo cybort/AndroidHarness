@@ -10,8 +10,12 @@ $('schedules').onclick=async()=>{
   for(const j of Object.values(jobs||{})){
    const card=el('div',null,'wasm-card');
    card.append(el('b',j.spec.prompt),el('small',j.last+' · '+j.runs+' 次检查 / '+j.calls+' 次模型请求'),el('small',j.paused?'已暂停':'下次 '+new Date(j.next*1000).toLocaleString()));
+   const m=j.metrics||{},u=m.lastUsage;
+   card.append(el('small','跳过推理 '+(j.observation?.skipped||0)+' 次 · 最近 '+(m.lastMS||0)+' ms · 退避间隔 '+(m.delaySeconds||j.spec.seconds)+' 秒'));
+   if(u)card.append(el('small','输入 '+u.prompt_tokens+' tokens · 缓存命中 '+(u.prompt_tokens_details?.cached_tokens??'未报告')+' · 输出 '+u.completion_tokens));
+   const info=el('details');info.append(el('summary','查看配置和检查点'),el('pre',JSON.stringify({spec:j.spec,state:j.state},null,2)));card.append(info);
    const action=(name,key)=>btn(name,async()=>{try{await request(key,j.id);await renderJobs()}catch(e){toast(e.message)}});
-   card.append(action(j.paused?'恢复':'暂停并取消',j.paused?'resume':'pause'));
+   if(j.spec.maxCalls&&j.calls>=j.spec.maxCalls)card.append(el('small','模型调用预算已用尽'));else card.append(action(j.paused?'恢复':'暂停并取消',j.paused?'resume':'pause'));
    if(!j.paused&&!j.run)card.append(action('立即检查','now'));
    if(j.paused)card.append(action('删除','remove'));
    list.append(card);
@@ -25,7 +29,7 @@ $('schedules').onclick=async()=>{
  $('submit').textContent='创建任务';
  const list=el('div');
  $('dialogBody').append(list,btn('刷新状态',()=>renderJobs().catch(e=>toast(e.message))),el('p','服务运行时按间隔检查。独立上下文，只允许 context_commit。仅有意义的报告会写入会话。'));
- const editor=label('任务配置 JSON · 间隔至少 10 秒',area(JSON.stringify({seconds:300,prompt:'没有新进展时调用 context_commit 选择 discard。'},null,2),8));
+ const editor=label('任务配置 JSON · 间隔至少 10 秒',area(JSON.stringify({seconds:300,maxSeconds:1800,maxCalls:24,timeoutSeconds:90,prompt:'没有新进展时调用 context_commit 选择 discard。'},null,2),8));
  const approve=el('input');approve.type='checkbox';
  const note=el('label');note.append(approve,document.createTextNode(' 允许此任务定期读取指定来源，并把选定字段交给模型。修改配置后需重新确认。'));
  editor.oninput=()=>approve.checked=false;

@@ -325,6 +325,7 @@ func (a *App) beginLocked(id string) (context.Context, error) {
 	if s.Busy {
 		return nil, errors.New("session busy")
 	}
+	a.preemptScheduleLocked()
 	ctx, cancel := context.WithCancel(context.Background())
 	a.running[id] = cancel
 	s.Busy = true

@@ -250,7 +250,13 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 					if s.Profile != nil {
 						name = s.Profile.Identity.Name
 					}
-					list = append(list, Obj{"id": s.ID, "title": s.Title, "agent": s.Agent, "identityId": identity, "identityName": name, "workspaceId": ws, "updated": s.Updated, "busy": s.Busy})
+					var notices []string
+					for _, job := range s.Schedules {
+						if job.Notice != "" {
+							notices = append(notices, job.Notice)
+						}
+					}
+					list = append(list, Obj{"scheduleNotices": notices, "id": s.ID, "title": s.Title, "agent": s.Agent, "identityId": identity, "identityName": name, "workspaceId": ws, "updated": s.Updated, "busy": s.Busy})
 				}
 				a.mu.Unlock()
 				sort.Slice(list, func(i, j int) bool { return str(list[i]["updated"]) > str(list[j]["updated"]) })
@@ -300,7 +306,13 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		id := str(p["id"])
 		switch path {
 		case "schedule":
-			if str(p["action"]) == "create" && obj(p["spec"])["probe"] != nil && p["approveProbe"] != true {
+			hasProbe := false
+			for k, v := range obj(p["spec"]) {
+				if strings.EqualFold(k, "probe") && v != nil {
+					hasProbe = true
+				}
+			}
+			if str(p["action"]) == "create" && hasProbe && p["approveProbe"] != true {
 				fail(w, errProbeDenied)
 				return
 			}

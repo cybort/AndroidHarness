@@ -283,7 +283,11 @@ func (a *App) probeLiveLocked(r *scheduledRun) bool {
 	}
 	if data != nil {
 		selected, e := projectSample(data, r.job.Spec.Probe.Fields)
-		if e != nil || fingerprint(selected) != r.job.Observation.Fingerprint {
+		if e != nil {
+			return false
+		}
+		if fingerprint(selected) != r.job.Observation.Fingerprint {
+			r.superseded = true
 			return false
 		}
 	}

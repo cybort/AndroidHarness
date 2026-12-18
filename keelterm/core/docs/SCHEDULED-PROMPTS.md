@@ -24,7 +24,7 @@ Only the authenticated GUI can create, pause, resume, run now or remove jobs. A 
 | full | Append the bounded task input and report as one attributed assistant message. Never replay synthetic tool calls or reasoning. |
 | escalate | Append the report, notify in the session and pause for operator review. |
 
-Identical consecutive publications are suppressed. Notification means a visible session event. No external push. The user can inspect counters and the last status in the scheduler. No general side-effecting tools are enabled. Future write-capable adapters must keep separate receipts and reviewer cursors and fence replays before they can be enabled.
+Identical consecutive publications are suppressed. Reports create session events. notify=true and escalate also request an in-app toast on refresh. No external push. The user can inspect counters and the last status in the scheduler. No general side-effecting tools are enabled. Future write-capable adapters must keep separate receipts and reviewer cursors and fence replays before they can be enabled.
 
 ## Conditional probes
 
@@ -48,3 +48,13 @@ Enable restricted HTTPS GET and allowlist the exact hostname first. Use a public
 For an existing task, use a probe such as {"tool":"collab_task","room":"room","task":"build","fields":["state"],"onEvent":true} and condition {"op":"transition","field":"state","from":"claimed","value":"done"}. The caller needs a pinned room membership with allowAgentTools, identity access to collab_orchestrate and visibility of the task. Fields are limited to state, owner, revision. Task operations can bring the next check forward. The interval remains a fallback, and intermediate changes may coalesce.
 
 Conditions use op and field. eq/ne/gt/lt take value, exists checks key presence, changed/hash_changed compare canonical JSON hashes, transition takes from and value, stable_for takes a duration in seconds measured from the first unchanged sample. Combine with all/any and children. A missing field fails a leaf. A change or transition requires a prior sample. Only a new match or changed selected data wakes inference. Errors and cancellations preserve the last successful sample. Only hashes, times, a match flag and bounded counters persist for observations. A published full report includes the projected input.
+
+## Background budget
+
+Set maxSeconds to a ceiling at least as long as seconds to double the interval on repeated unchanged skips, discards, duplicates and errors. Omit it for fixed intervals. A meaningful change resets the delay. timeoutSeconds defaults to 90 and is capped at 300. maxCalls optionally caps model attempts for the whole job, including failures and cancellations. A spent budget requires a new job. Inference requests cap output at 2048 tokens. Choose explicit caps for paid endpoints.
+
+There is one background slot per GUI service. Foreground and collaboration turns take priority and cancel active background requests on a best-effort basis. An upstream endpoint may continue computing after cancellation. The fixed instructions, schema and task precede the mutable checkpoint and observations. This permits provider-managed prefix reuse. No provider-specific KV handles, main-session cache sharing or cache-hit guarantee. The GUI shows run counts, skipped probes, last duration and non-streamed provider token metrics. Missing cached_tokens means unknown. No full transcript, tool arguments or scheduler results are fed to the file reviewer.
+
+## Verification
+
+Run go test -race -run '^TestScheduled' . from keelterm/core. Fixtures exercise 144 silent turns, restart and cancellation, a real authenticated local GUI timer, task events, failed-edge recovery, no inference for unmatched conditions, preemption, budgets and delayed delivery. Network-policy tests use validation and local fixtures, without a live third-party account.

@@ -34,7 +34,7 @@ func scheduleFixture(t *testing.T, handler func(string) string) (*App, string) {
 			t.Error("history exposed")
 		}
 		raw := handler(input)
-		write(w, Obj{"choices": []Obj{{"message": Obj{"tool_calls": []Obj{commitCall(raw)}}}}})
+		write(w, Obj{"usage": Obj{"prompt_tokens": 110, "completion_tokens": 9, "prompt_tokens_details": Obj{"cached_tokens": 64}}, "choices": []Obj{{"message": Obj{"tool_calls": []Obj{commitCall(raw)}}}}})
 	}))
 	t.Cleanup(server.Close)
 	c := a.config()
