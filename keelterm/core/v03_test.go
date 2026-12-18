@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -72,7 +73,7 @@ func TestSessionEventResume(t *testing.T) {
 }
 func TestMCPEndToEndHTTP(t *testing.T) {
 	a := appTest(t)
-	var initialized bool
+	var initialized atomic.Bool
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "DELETE" {
 			w.WriteHeader(200)
@@ -80,6 +81,10 @@ func TestMCPEndToEndHTTP(t *testing.T) {
 		}
 		var q RPC
 		_ = json.NewDecoder(r.Body).Decode(&q)
+		if q.Method == "server/discover" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		if q.Method != "initialize" && r.Header.Get("Mcp-Session-Id") != "session-1" {
 			t.Error("missing session header")
 		}
@@ -89,11 +94,11 @@ func TestMCPEndToEndHTTP(t *testing.T) {
 			w.Header().Set("Mcp-Session-Id", "session-1")
 			result = Obj{"protocolVersion": "2025-11-25", "capabilities": Obj{"tools": Obj{}}}
 		case "notifications/initialized":
-			initialized = true
+			initialized.Store(true)
 			w.WriteHeader(202)
 			return
 		case "tools/list":
-			if !initialized {
+			if !initialized.Load() {
 				t.Error("no init notification")
 			}
 			if q.Params["cursor"] == nil {

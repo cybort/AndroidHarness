@@ -16,7 +16,7 @@ import (
 )
 
 type collabJob struct {
- Room,Message,Session,Recipient,Origin,TaskID string
+ Room,Message,Session,Recipient,Origin,TaskID,Source string
  Remote bool
  Policy uint64
  Done chan struct{}
@@ -34,7 +34,7 @@ func(a *App) startCollabLocked(j *collab.Journal,caller,id,origin string,allowAC
  if s==nil{return collab.RunRecord{},errors.New("recipient session unavailable")}
  remote:=s.Agent!="local"
  if remote{restrictions,valid:=identityRestrictions(a.cfg,s);if !allowACP||origin!="gui"||!a.cfg.Sandbox.TrustedPeers||!valid||restrictions!=nil{return collab.RunRecord{},errors.New("ACP dispatch requires explicit trusted-peer operator confirmation and enforceable identity")}}else if allowACP{return collab.RunRecord{},errors.New("recipient is not an ACP session")}
- if s.Busy{return collab.RunRecord{},errCollabBusy}
+ if s.Busy || a.acpOwners[target] != "" {return collab.RunRecord{},errCollabBusy}
  // The shared endpoint budget is deliberately conservative: one collaboration
  // inference at a time per App. Existing ordinary user turns remain independent.
  if len(a.collabActive)>0{return collab.RunRecord{},errCollabBusy}
@@ -42,7 +42,9 @@ func(a *App) startCollabLocked(j *collab.Journal,caller,id,origin string,allowAC
  ctx,cancel:=context.WithTimeout(context.Background(),3*time.Minute)
  s.Busy=true;a.running[target]=cancel
  if a.collabActive==nil{a.collabActive=map[string]collabJob{}}
- job:=collabJob{Room:d.ID,Message:id,Session:target,Recipient:m.To,Origin:origin,TaskID:m.TaskID,Remote:remote,Policy:a.cfg.PolicyRevision,Done:make(chan struct{})}
+ source:=""
+ for _,p:=range d.Participants{if p.ID==m.From{source=p.SessionID;break}}
+ job:=collabJob{Source:source,Room:d.ID,Message:id,Session:target,Recipient:m.To,Origin:origin,TaskID:m.TaskID,Remote:remote,Policy:a.cfg.PolicyRevision,Done:make(chan struct{})}
  a.collabActive[target]=job
  snapshot,c:=clone(s),clone(a.cfg)
  a.signal()

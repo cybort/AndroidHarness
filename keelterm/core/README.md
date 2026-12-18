@@ -92,3 +92,21 @@ See [collaboration roadmap](docs/COLLABORATION-ROADMAP.md) and [example definiti
 ### Collaboration C2-C4 preview
 
 Shared GUI supports room-bound messaging, queued/immediate inference-only delegation, task leases and handoff, static DAG workflows, pause/recovery and scoped MCP/A2A adapters. A participant must explicitly opt in to `allowAgentTools` to see `collab_orchestrate`; use operation JSON `{"kind":"list"}` with room empty to discover routes. ACP dispatch is operator-confirmed only. See the collaboration roadmap for implemented subset and limitations. Automatic local consultations intentionally have no tools and do not inherit user history or authority.
+
+### MCP direct protocol and ACP session history
+
+Direct MCP imports and the GUI MCP operations support Streamable HTTP and
+stdio servers using MCP 2026-07-28, as well as the existing initialize-based
+2025 revisions. Discovery is read-only; legacy fallback precedes tool calls,
+and a failed or incomplete call is never reissued automatically. Interactive
+MCP continuations and Tasks are not negotiated. Android's separate native
+AndroidHarness MCP client and ACP-tunneled MCP are not upgraded by this bridge.
+
+ACP connections own the local sessions they attach to until close or disconnect.
+Tool results admitted under a stale session or registry context are suppressed.
+ACP v2 preview advertises rewind on a before-user-message cursor only when the
+client provides `capabilities.session.rewind`. Rewinding stops foreground work,
+drops queued prompts, and removes later conversation history, not files,
+commands, network effects, or prior collaboration journal records. A session
+with independent active collaboration that it started must drain that work
+before rewind can proceed. V1 does not expose rewind.

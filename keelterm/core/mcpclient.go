@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,8 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,9 +35,12 @@ type MCPClient struct {
 	peer             *Peer
 	http             *http.Client
 	version, session string
-	seq              int
+	seq              atomic.Int64
+	modern           bool
 	cwd              string
 	capabilities     Obj
+	toolHeadersMu    sync.RWMutex
+	toolHeaders      map[string][]mcpHeaderParam
 }
 
 func validateMCP(c Config) error {
@@ -69,7 +75,32 @@ func newMCP(ctx context.Context, c MCPConfig, cwd string) (*MCPClient, error) {
 		}
 		m.peer = p
 	}
-	r, e := m.call(ctx, "initialize", Obj{"protocolVersion": "2025-11-25", "capabilities": Obj{}, "clientInfo": Obj{"name": "keelterm", "version": "0.5.3-preview"}})
+	m.modern, m.version = true, modernMCPVersion
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	r, e := m.call(probeCtx, "server/discover", nil)
+	cancel()
+	if e == nil {
+		if _, ok := r["capabilities"].(map[string]any); !ok {
+			m.close()
+			return nil, errors.New("invalid modern MCP discovery result")
+		}
+		supported := false
+		for _, version := range arr(r["supportedVersions"]) {
+			supported = supported || version == modernMCPVersion
+		}
+		if !supported {
+			m.close()
+			return nil, errors.New("no common modern MCP protocol version")
+		}
+		m.capabilities = obj(r["capabilities"])
+		return m, nil
+	}
+	if ctx.Err() != nil || !m.legacyProbeError(e) {
+		m.close()
+		return nil, fmt.Errorf("MCP discovery: %w", e)
+	}
+	m.modern, m.version = false, ""
+	r, e = m.call(ctx, "initialize", Obj{"protocolVersion": "2025-11-25", "capabilities": Obj{}, "clientInfo": Obj{"name": "keelterm", "version": "0.5.3-preview"}})
 	if e != nil {
 		m.close()
 		return nil, e
@@ -88,22 +119,83 @@ func newMCP(ctx context.Context, c MCPConfig, cwd string) (*MCPClient, error) {
 	}
 	return m, nil
 }
-func (m *MCPClient) call(ctx context.Context, method string, params Obj) (Obj, error) {
-	if m.peer != nil {
-		return m.peer.call(ctx, method, params)
+
+const modernMCPVersion = "2026-07-28"
+
+type mcpHTTPError struct {
+	status int
+	rpc    *RPCError
+}
+
+func (e *mcpHTTPError) Error() string {
+	if e.rpc != nil {
+		return fmt.Sprintf("MCP HTTP %d: %s", e.status, e.rpc.Message)
 	}
-	m.seq++
-	v, e := m.request(ctx, "POST", RPC{Version: "2.0", ID: json.RawMessage(fmt.Sprint(m.seq)), Method: method, Params: params})
+	return fmt.Sprintf("MCP HTTP %d", e.status)
+}
+func (e *mcpHTTPError) Unwrap() error {
+	if e.rpc == nil {
+		return nil
+	}
+	return e.rpc
+}
+func (m *MCPClient) legacyProbeError(err error) bool {
+	var rpc *RPCError
+	if errors.As(err, &rpc) && (rpc.Code == -32020 || rpc.Code == -32021 || rpc.Code == -32022) {
+		return false
+	}
+	if m.peer != nil {
+		return rpc != nil || errors.Is(err, context.DeadlineExceeded)
+	}
+	if rpc != nil && rpc.Code == -32601 {
+		return true
+	}
+	var status *mcpHTTPError
+	return errors.As(err, &status) && (status.status == 400 || status.status == 404 || status.status == 405 || status.status == 422)
+}
+
+func (m *MCPClient) call(ctx context.Context, method string, params Obj) (Obj, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if m.modern {
+		// Per-request transport metadata is separate from user-supplied arguments.
+		p := Obj{}
+		for k, v := range params {
+			p[k] = v
+		}
+		p["_meta"] = Obj{
+			"io.modelcontextprotocol/protocolVersion":    m.version,
+			"io.modelcontextprotocol/clientInfo":         Obj{"name": "keelterm", "version": "0.5.3-preview"},
+			"io.modelcontextprotocol/clientCapabilities": Obj{},
+		}
+		params = p
+	}
+	if m.peer != nil {
+		r, e := m.peer.call(ctx, method, params)
+		return m.checkResult(r, e)
+	}
+	id := fmt.Sprint(m.seq.Add(1))
+	v, e := m.request(ctx, "POST", RPC{Version: "2.0", ID: json.RawMessage(id), Method: method, Params: params})
 	if e != nil {
 		return nil, e
+	}
+	if v.Version != "2.0" || v.Method != "" || string(v.ID) != id {
+		return nil, errors.New("MCP response ID mismatch")
 	}
 	if v.Error != nil {
 		return nil, v.Error
 	}
-	if len(v.ID) == 0 || string(v.ID) != fmt.Sprint(m.seq) {
-		return nil, errors.New("MCP response ID mismatch")
+	return m.checkResult(obj(v.Result), nil)
+}
+func (m *MCPClient) checkResult(r Obj, e error) (Obj, error) {
+	if e != nil {
+		return nil, e
 	}
-	return obj(v.Result), nil
+	if m.modern && str(r["resultType"]) != "complete" {
+		return nil, errors.New("MCP result is incomplete, unsupported, or missing resultType; request was not replayed")
+	}
+	return r, nil
 }
 func (m *MCPClient) notify(ctx context.Context, method string, params Obj) error {
 	if m.peer != nil {
@@ -128,7 +220,24 @@ func (m *MCPClient) request(ctx context.Context, method string, q RPC) (RPC, err
 	if m.version != "" {
 		req.Header.Set("MCP-Protocol-Version", m.version)
 	}
-	if m.session != "" {
+	if m.modern {
+		req.Header.Set("Mcp-Method", q.Method)
+		switch q.Method {
+		case "tools/call", "prompts/get":
+			req.Header.Set("Mcp-Name", encodeMCPHeader(str(q.Params["name"])))
+		case "resources/read":
+			req.Header.Set("Mcp-Name", encodeMCPHeader(str(q.Params["uri"])))
+		}
+	}
+	if m.modern && q.Method == "tools/call" {
+		m.toolHeadersMu.RLock()
+		headers := m.toolHeaders[str(q.Params["name"])]
+		m.toolHeadersMu.RUnlock()
+		if e := setMCPParamHeaders(req.Header, headers, obj(q.Params["arguments"])); e != nil {
+			return zero, e
+		}
+	}
+	if !m.modern && m.session != "" {
 		req.Header.Set("Mcp-Session-Id", m.session)
 	}
 	if key := os.Getenv(m.cfg.KeyEnv); key != "" {
@@ -140,7 +249,15 @@ func (m *MCPClient) request(ctx context.Context, method string, q RPC) (RPC, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 300 {
-		return zero, fmt.Errorf("MCP HTTP %d", res.StatusCode)
+		status := &mcpHTTPError{status: res.StatusCode}
+		if m.modern {
+			var reply RPC
+			if json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&reply) == nil && reply.Version == "2.0" &&
+				(len(reply.ID) == 0 || string(reply.ID) == "null" || string(reply.ID) == string(q.ID)) {
+				status.rpc = reply.Error
+			}
+		}
+		return zero, status
 	}
 	if q.Method == "initialize" {
 		m.session = res.Header.Get("Mcp-Session-Id")
@@ -174,6 +291,22 @@ func (m *MCPClient) request(ctx context.Context, method string, q RPC) (RPC, err
 	e = json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&zero)
 	return zero, e
 }
+
+// Mark even a literal sentinel-shaped value as encoded so decoding is unambiguous.
+func encodeMCPHeader(v string) string {
+	encode := strings.TrimSpace(v) != v || strings.HasPrefix(v, "=?base64?")
+	for _, c := range v {
+		if c < 0x20 || c > 0x7e {
+			encode = true
+			break
+		}
+	}
+	if !encode {
+		return v
+	}
+	return "=?base64?" + base64.StdEncoding.EncodeToString([]byte(v)) + "?="
+}
+
 func (m *MCPClient) close() {
 	if m.peer != nil {
 		m.peer.close()
@@ -198,7 +331,21 @@ func (m *MCPClient) list(ctx context.Context, method, key string) ([]Obj, error)
 			return nil, e
 		}
 		for _, x := range arr(r[key]) {
-			out = append(out, obj(x))
+			definition := obj(x)
+			if m.modern && m.peer == nil && method == "tools/list" {
+				h, err := compileMCPHeaders(definition["inputSchema"])
+				if err != nil {
+					fmt.Fprintln(os.Stderr, "MCP tool definition skipped:", err)
+					continue
+				}
+				m.toolHeadersMu.Lock()
+				if m.toolHeaders == nil {
+					m.toolHeaders = map[string][]mcpHeaderParam{}
+				}
+				m.toolHeaders[str(definition["name"])] = h
+				m.toolHeadersMu.Unlock()
+			}
+			out = append(out, definition)
 		}
 		next := str(r["nextCursor"])
 		if next == "" {
@@ -334,7 +481,7 @@ func (a *App) approveInbound(v any) ([]string, error) {
 }
 
 // GUI-only operations, with the same explicit per-server tool allowlist as the agent loop.
-func (a *App) mcpOperation(ctx context.Context, p Obj) (Obj, error) {
+func (a *App) mcpOperation(ctx context.Context, p Obj) (result Obj, err error) {
 	c := a.config()
 	var found *MCPConfig
 	for _, m := range c.MCPServers {
@@ -348,15 +495,37 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (Obj, error) {
 		return nil, errors.New("MCP server not enabled or trusted transport not authorized")
 	}
 	cwd := a.dir
+	var scoped *Session
+	restricted := false
 	if id := str(p["id"]); id != "" {
 		s, e := a.get(id)
 		if e != nil {
 			return nil, e
 		}
+		if !sessionMCPAllowed(c, s, *found) {
+			return nil, policyError("POLICY_DENIED", "MCP server outside session scope")
+		}
+		scoped = s
+		if allow, _ := identityRestrictions(c, s); allow != nil {
+			restricted = true
+		}
 		cwd = s.Cwd
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	var scope toolContext
+	if scoped != nil {
+		scope = bindToolContext(scoped, c)
+		if _, e := a.checkToolContext(ctx, scope); e != nil {
+			return nil, e
+		}
+		defer func() {
+			if _, e := a.checkToolContext(ctx, scope); e != nil {
+				result = nil
+				err = e
+			}
+		}()
+	}
 	m, e := newMCP(ctx, *found, cwd)
 	if e != nil {
 		return nil, e
@@ -367,7 +536,7 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (Obj, error) {
 	case "inspect":
 		out := Obj{"protocolVersion": m.version, "capabilities": m.capabilities}
 		for _, pair := range [][3]string{{"tools", "tools/list", "tools"}, {"resources", "resources/list", "resources"}, {"resources", "resources/templates/list", "resourceTemplates"}, {"prompts", "prompts/list", "prompts"}} {
-			if m.capabilities[pair[0]] == nil {
+			if m.capabilities[pair[0]] == nil || restricted && pair[0] != "tools" {
 				continue
 			}
 			xs, e := m.list(ctx, pair[1], pair[2])
@@ -377,7 +546,7 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (Obj, error) {
 			if pair[2] == "tools" {
 				filtered := []Obj{}
 				for _, d := range xs {
-					if allowedMCPTool(*found, str(d["name"])) {
+					if allowedMCPTool(*found, str(d["name"])) && (scoped == nil || sessionToolAllowed(c, scoped, mcpAlias(found.Name, str(d["name"])))) {
 						filtered = append(filtered, d)
 					}
 				}
@@ -387,17 +556,33 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (Obj, error) {
 		}
 		return out, nil
 	case "tools/call":
-		if !allowedMCPTool(*found, str(p["name"])) {
+		if !allowedMCPTool(*found, str(p["name"])) || scoped != nil && !sessionToolAllowed(c, scoped, mcpAlias(found.Name, str(p["name"]))) {
 			return nil, errors.New("tool not allowlisted")
+		}
+		if m.modern && m.peer == nil {
+			if _, err := m.list(ctx, "tools/list", "tools"); err != nil {
+				return nil, err
+			}
+			m.toolHeadersMu.RLock()
+			_, known := m.toolHeaders[str(p["name"])]
+			m.toolHeadersMu.RUnlock()
+			if !known {
+				return nil, errors.New("tool unavailable or invalid")
+			}
+		}
+		if scoped != nil {
+			if _, e := a.checkToolContext(ctx, scope); e != nil {
+				return nil, e
+			}
 		}
 		return m.call(ctx, op, Obj{"name": str(p["name"]), "arguments": obj(p["arguments"])})
 	case "resources/read":
-		if m.capabilities["resources"] == nil {
+		if m.capabilities["resources"] == nil || restricted {
 			return nil, errors.New("resources unsupported")
 		}
 		return m.call(ctx, op, Obj{"uri": str(p["uri"])})
 	case "prompts/get":
-		if m.capabilities["prompts"] == nil {
+		if m.capabilities["prompts"] == nil || restricted {
 			return nil, errors.New("prompts unsupported")
 		}
 		return m.call(ctx, op, Obj{"name": str(p["name"]), "arguments": obj(p["arguments"])})

@@ -23,6 +23,7 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 	if model.Name == "" || model.BaseURL == "" {
 		return errors.New("configure a model first")
 	}
+	scope := bindToolContext(s, c)
 	imported, clients := a.importMCP(ctx, s, c)
 	defer func() {
 		for _, cl := range clients {
@@ -122,7 +123,10 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 			a.emit(s.ID, "tool_start", name, Obj{"id": eventID, "arguments": args, "backend": backend})
 			var out string
 			if e == nil {
-				if !sessionToolAllowed(c, s, name) || !sessionToolAllowed(a.config(), s, name) {
+				live, scopeErr := a.checkToolContext(ctx, scope)
+				if scopeErr != nil {
+					e = scopeErr
+				} else if !sessionToolAllowed(c, s, name) || !sessionToolAllowed(live, s, name) {
 					e = policyError("POLICY_DENIED", "identity or workspace does not permit this tool")
 				} else if name == collabToolName {
 					if !collabAdvertised {
@@ -157,6 +161,20 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 						}
 					}
 				}
+			}
+			if _, guardErr := a.checkToolContext(ctx, scope); guardErr != nil {
+				// Preserve earlier accepted replies only on cancellation while
+				// this session and registry are still live. No unmatched calls.
+				if ctx.Err() != nil && len(batch) > 1 {
+					partial := clone(clean)
+					partial["tool_calls"] = calls[:len(batch)-1]
+					if err := a.savePartialToolBatch(scope, append([]Obj{partial}, batch[1:]...)); err != nil {
+						guardErr = err
+					}
+				}
+				// Publish only terminal status, never a revoked/cancelled result.
+				a.emit(s.ID, "tool_end", "Tool ended without a usable result", Obj{"id": eventID, "name": name, "error": true, "backend": backend})
+				return guardErr
 			}
 			if e != nil {
 				out += "\nError: " + e.Error()

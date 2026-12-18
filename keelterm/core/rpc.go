@@ -267,7 +267,12 @@ func (a *App) remoteCapturing(ctx context.Context, s *Session, prompt string, ca
 	}
 	if p == nil {
 		var e error
+		var bound atomic.Value
+		bound.Store(s.RemoteID)
 		p, e = startPeer(agent, s.Cwd, func(v Obj) {
+			if id := bound.Load().(string); id == "" || str(v["sessionId"]) != id {
+				return
+			}
 			u := obj(v["update"])
 			k := str(u["sessionUpdate"])
 			if k == "agent_message_chunk" {
@@ -281,7 +286,12 @@ func (a *App) remoteCapturing(ctx context.Context, s *Session, prompt string, ca
 			} else if k != "user_message_chunk" && k != "user_message" {
 				a.emit(s.ID, "acp_update", k, u)
 			}
-		}, func(v Obj) Obj { return a.permission(s.ID, v) })
+		}, func(v Obj) Obj {
+			if id := bound.Load().(string); id == "" || str(v["sessionId"]) != id {
+				return Obj{"outcome": Obj{"outcome": "cancelled"}}
+			}
+			return a.permission(s.ID, v)
+		})
 		if e != nil {
 			return e
 		}
@@ -369,6 +379,7 @@ func (a *App) remoteCapturing(ctx context.Context, s *Session, prompt string, ca
 		if p.remoteID == "" {
 			return errors.New("empty remote session id")
 		}
+		bound.Store(p.remoteID)
 		a.mu.Lock()
 		a.peers[s.ID] = p
 		a.sessions[s.ID].RemoteID = p.remoteID
@@ -420,6 +431,8 @@ func (a *App) serveACP(r io.Reader, w io.Writer) {
 	version := 1
 	v2 := newACP2(a, wire)
 	var turns sync.WaitGroup
+	owned := map[string]bool{}
+	owner := uid()
 	scanRequests(r, wire, func(q RPC) {
 		if q.Method == "" {
 			return
@@ -471,7 +484,11 @@ func (a *App) serveACP(r io.Reader, w io.Writer) {
 				wire.reply(q.ID, nil, e)
 				return
 			}
-			a.setInbound(s.ID, names)
+			if e = a.claimACPSession(s.ID, owner, names); e != nil {
+				wire.reply(q.ID, nil, e)
+				return
+			}
+			owned[s.ID] = true
 			wire.reply(q.ID, Obj{"sessionId": s.ID}, nil)
 		case "session/load":
 			if !filepath.IsAbs(str(p["cwd"])) {
@@ -488,7 +505,10 @@ func (a *App) serveACP(r io.Reader, w io.Writer) {
 				e = &RPCError{-32602, "workspace mismatch"}
 			}
 			if e == nil {
-				a.setInbound(sid, names)
+				e = a.claimACPSession(sid, owner, names)
+			}
+			if e == nil {
+				owned[sid] = true
 				for _, ev := range s.Events {
 					if ev.Kind == "user" || ev.Kind == "assistant" || ev.Kind == "assistant_chunk" {
 						k := "agent_message_chunk"
@@ -501,12 +521,16 @@ func (a *App) serveACP(r io.Reader, w io.Writer) {
 			}
 			wire.reply(q.ID, Obj{}, e)
 		case "session/prompt":
+			if !owned[sid] {
+				wire.reply(q.ID, nil, &RPCError{-32002, "unknown or unattached session"})
+				return
+			}
 			text, e := promptText(p)
 			if e != nil {
 				wire.reply(q.ID, nil, &RPCError{-32602, e.Error()})
 				return
 			}
-			ctx, e := a.begin(sid)
+			ctx, e := a.beginACPSession(sid, owner)
 			if e != nil {
 				wire.reply(q.ID, nil, e)
 				return
@@ -551,17 +575,22 @@ func (a *App) serveACP(r io.Reader, w io.Writer) {
 				wire.reply(q.ID, Obj{"stopReason": stop}, e)
 			}()
 		case "session/cancel":
+			if !owned[sid] {
+				wire.reply(q.ID, nil, &RPCError{-32002, "unknown or unattached session"})
+				return
+			}
 			a.cancel(sid)
 			wire.reply(q.ID, Obj{}, nil)
 		default:
 			wire.reply(q.ID, nil, &RPCError{-32601, "method not found"})
 		}
 	})
-	a.mu.Lock()
-	for _, cancel := range a.running {
-		cancel()
+	for id := range owned {
+		a.cancel(id)
 	}
-	a.mu.Unlock()
 	turns.Wait()
+	for id := range owned {
+		a.releaseACPSession(id, owner)
+	}
 	v2.shutdown()
 }
