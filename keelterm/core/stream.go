@@ -54,6 +54,10 @@ var errTokenLimit = errors.New("model reached output token limit")
 var errStreamDone = errors.New("stream done")
 
 func modelResponse(res *http.Response, emit func(string, string)) (Obj, bool, error) {
+	return readModelResponse(res, emit, false)
+}
+
+func readModelResponse(res *http.Response, emit func(string, string), scheduled bool) (Obj, bool, error) {
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
@@ -79,6 +83,7 @@ func modelResponse(res *http.Response, emit func(string, string)) (Obj, bool, er
 	}
 	var content, reason, buf, reasonBuf strings.Builder
 	calls := map[int]Obj{}
+	acceptedFinish := false
 	limited := false
 	finished := false
 	last := time.Now()
@@ -115,6 +120,17 @@ func modelResponse(res *http.Response, emit func(string, string)) (Obj, bool, er
 			return nil
 		}
 		choice := obj(choices[0])
+		if scheduled {
+			if len(choices) != 1 || acceptedFinish {
+				return errors.New("ambiguous scheduled stream")
+			}
+			if reason := choice["finish_reason"]; reason != nil && reason != "" {
+				if reason != "stop" && reason != "tool_calls" {
+					return errors.New("incomplete scheduled stream")
+				}
+				acceptedFinish = true
+			}
+		}
 		limited = limited || choice["finish_reason"] == "length"
 		d := obj(choice["delta"])
 		if str(choice["finish_reason"]) != "" {
@@ -157,7 +173,7 @@ func modelResponse(res *http.Response, emit func(string, string)) (Obj, bool, er
 	if e != nil && !errors.Is(e, errStreamDone) {
 		return nil, true, e
 	}
-	if !finished {
+	if !finished || scheduled && !acceptedFinish {
 		return nil, true, errors.New("model stream interrupted before finish")
 	}
 	m := Obj{"role": "assistant", "content": content.String()}

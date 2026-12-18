@@ -98,7 +98,7 @@ func TestScheduledConditions(t *testing.T) {
 		case "changed", "hash_changed", "transition":
 			j.observe(Obj{k: float64(1)}, 1)
 		}
-		if !j.observe(data, 8) || j.observe(data, 9) {
+		if !j.observe(data, 8000) || j.observe(data, 9000) {
 			t.Fatal(op)
 		}
 	}

@@ -223,7 +223,8 @@ func (a *App) scheduleTick(parent context.Context, now int64) {
 			a.finishSchedule(ctx, r, scheduleCommit{}, "", e)
 			return
 		}
-		if !r.job.observe(data, now) {
+		// Stability starts when the response is observable, after network latency.
+		if !r.job.observe(data, time.Now().UnixMilli()) {
 			a.finishSchedule(ctx, r, scheduleCommit{Mode: "skipped"}, "", nil)
 			return
 		}

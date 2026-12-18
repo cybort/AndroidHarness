@@ -117,7 +117,7 @@ func scheduleInference(ctx context.Context, r *scheduledRun, input string) (sche
 		}
 		return empty, errors.New("incomplete scheduled response")
 	}
-	msg, _, e := modelResponse(res, func(string, string) {})
+	msg, _, e := readModelResponse(res, func(string, string) {}, true)
 	if e != nil {
 		return empty, e
 	}

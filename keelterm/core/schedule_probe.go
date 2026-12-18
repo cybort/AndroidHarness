@@ -28,7 +28,7 @@ type condition struct {
 }
 type sample struct {
 	Hash  string `json:"hash"`
-	Since int64  `json:"since"`
+	Since int64  `json:"sinceMS"`
 }
 type observationState struct {
 	Samples     map[string]sample `json:"samples,omitempty"`
@@ -115,7 +115,7 @@ func (q condition) match(data Obj, previous, current map[string]sample, now int6
 		return seen && old.Hash == fingerprint(q.From) && reflect.DeepEqual(x, q.Value)
 	case "stable_for":
 		n, valid := q.Value.(float64)
-		return valid && now-cur.Since >= int64(n)
+		return valid && now-cur.Since >= int64(n)*1000
 	}
 	return false
 }

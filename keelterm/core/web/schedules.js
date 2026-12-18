@@ -9,14 +9,17 @@ $('schedules').onclick=async()=>{
   list.replaceChildren();
   for(const j of Object.values(jobs||{})){
    const card=el('div',null,'wasm-card');
-   card.append(el('b',j.spec.prompt),el('small',j.last+' · '+j.runs+' 次检查 / '+j.calls+' 次模型请求'),el('small',j.paused?'已暂停':'下次 '+new Date(j.next*1000).toLocaleString()));
+   card.append(el('b',j.spec.prompt),el('small',j.last+' · '+j.runs+' 次检查 / '+j.calls+' 次模型请求'),el('small',j.paused?'已暂停':j.next?'下次 '+new Date(j.next*1000).toLocaleString():'等待调度'));
    const m=j.metrics||{},u=m.lastUsage;
    card.append(el('small','跳过推理 '+(j.observation?.skipped||0)+' 次 · 最近 '+(m.lastMS||0)+' ms · 退避间隔 '+(m.delaySeconds||j.spec.seconds)+' 秒'));
    if(u)card.append(el('small','输入 '+u.prompt_tokens+' tokens · 缓存命中 '+(u.prompt_tokens_details?.cached_tokens??'未报告')+' · 输出 '+u.completion_tokens));
    const info=el('details');info.append(el('summary','查看配置和检查点'),el('pre',JSON.stringify({spec:j.spec,state:j.state},null,2)));card.append(info);
    const action=(name,key)=>btn(name,async()=>{try{await request(key,j.id);await renderJobs()}catch(e){toast(e.message)}});
-   if(j.spec.maxCalls&&j.calls>=j.spec.maxCalls)card.append(el('small','模型调用预算已用尽'));else card.append(action(j.paused?'恢复':'暂停并取消',j.paused?'resume':'pause'));
-   if(!j.paused&&!j.run)card.append(action('立即检查','now'));
+   const exhausted=j.spec.maxCalls&&j.calls>=j.spec.maxCalls;
+   if(exhausted)card.append(el('small','模型调用预算已用尽'));
+   if(!j.paused)card.append(action('暂停并取消','pause'));
+   else if(!exhausted)card.append(action('恢复','resume'));
+   if(!exhausted&&!j.paused&&!j.run)card.append(action('立即检查','now'));
    if(j.paused)card.append(action('删除','remove'));
    list.append(card);
   }

@@ -118,7 +118,11 @@ func(a *App) roomOperationOrigin(id,sessionID string,o collab.Operation,origin s
  duplicate := false
  if o.Kind=="send"&&o.Message!=nil{_,seen:=j.MessageFor(p,o.Message.ID);duplicate=seen==nil}
  v,e:=j.Execute(o);if e!=nil{return nil,e};a.signal()
- a.wakeTaskLocked(id,o.TaskID)
+ // The operation ID of an accepted handoff identifies the offer, not the task.
+ switch result:=v.(type){
+ case collab.Task:a.wakeTaskLocked(id,result.ID)
+ case collab.HandoffRecord:if result.State=="accepted"{a.wakeTaskLocked(id,result.TaskID)}
+ }
  if o.Kind=="cancel_task"{
   a.dropPendingCollabLocked(func(q pendingCollab)bool{return q.Room==id&&q.TaskID==o.TaskID})
   for sid,job:=range a.collabActive{if job.Room==id&&job.TaskID==o.TaskID{if cancel:=a.running[sid];cancel!=nil{cancel()}}}
