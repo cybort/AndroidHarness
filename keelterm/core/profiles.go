@@ -154,6 +154,7 @@ func (a *App) forkSession(id, identity string) (*Session, error) {
 	s := clone(old)
 	s.ID = uid()
 	s.ParentSessionID = id
+	s.Schedules = nil
 	s.ReviewCursor = reviewCursor{}
 	s.Title = old.Title + " · fork"
 	s.RemoteID = ""

@@ -115,24 +115,26 @@ type Event struct {
 	At   string `json:"at"`
 }
 type Session struct {
-	ToolBindingRevision uint64          `json:"-"`
-	HistoryRevision     uint64          `json:"historyRevision,omitempty"`
-	ReviewCursor        reviewCursor    `json:"reviewCursor,omitempty"`
-	Profile             *SessionProfile `json:"profile,omitempty"`
-	ParentSessionID     string          `json:"parentSessionId,omitempty"`
-	ID                  string          `json:"id"`
-	Title               string          `json:"title"`
-	Cwd                 string          `json:"cwd"`
-	Agent               string          `json:"agent"`
-	MCP                 []string        `json:"-"`
-	RemoteID            string          `json:"remoteId,omitempty"`
-	Skills              []string        `json:"skills"`
-	Events              []Event         `json:"events"`
-	Messages            []Obj           `json:"messages"`
-	Updated             string          `json:"updated"`
-	Busy                bool            `json:"busy"`
+	Schedules           map[string]*scheduledJob `json:"schedules,omitempty"`
+	ToolBindingRevision uint64                   `json:"-"`
+	HistoryRevision     uint64                   `json:"historyRevision,omitempty"`
+	ReviewCursor        reviewCursor             `json:"reviewCursor,omitempty"`
+	Profile             *SessionProfile          `json:"profile,omitempty"`
+	ParentSessionID     string                   `json:"parentSessionId,omitempty"`
+	ID                  string                   `json:"id"`
+	Title               string                   `json:"title"`
+	Cwd                 string                   `json:"cwd"`
+	Agent               string                   `json:"agent"`
+	MCP                 []string                 `json:"-"`
+	RemoteID            string                   `json:"remoteId,omitempty"`
+	Skills              []string                 `json:"skills"`
+	Events              []Event                  `json:"events"`
+	Messages            []Obj                    `json:"messages"`
+	Updated             string                   `json:"updated"`
+	Busy                bool                     `json:"busy"`
 }
 type App struct {
+	scheduleActive *scheduledRun
 	collabActive   map[string]collabJob
 	collabPending  []pendingCollab
 	collabWorkflow *workflowJob
@@ -187,6 +189,13 @@ func newApp(dir, store string) (*App, error) {
 	}
 	for _, s := range a.sessions {
 		s.Busy = false
+		for _, j := range s.Schedules {
+			if j.Run != "" {
+				j.Run = ""
+				j.Last = "interrupted"
+				j.Paused = true
+			}
+		}
 		s.MCP = nil // Inbound ACP selections belong to an attached connection.
 	}
 	if e = a.loadGrants(); e != nil {

@@ -299,6 +299,13 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		}
 		id := str(p["id"])
 		switch path {
+		case "schedule":
+			v, e := a.scheduleAction(id, str(p["action"]), str(p["job"]), obj(p["spec"]))
+			if e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, v)
 		case "collaboration/archive":
 			if e := a.archiveRoom(str(p["room"])); e != nil {
 				fail(w, e)
@@ -612,6 +619,9 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 	if ready != nil {
 		ready(origin)
 	}
+	scheduleCtx, cancelSchedules := context.WithCancel(ctx)
+	scheduleDone := make(chan struct{})
+	go func() { defer close(scheduleDone); a.scheduleLoop(scheduleCtx) }()
 	stop := make(chan struct{})
 	cleanup := make(chan struct{})
 	go func() {
@@ -620,6 +630,7 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		case <-ctx.Done():
 		case <-stop:
 		}
+		cancelSchedules()
 		gate.Lock()
 		accepting = false
 		gate.Unlock()
@@ -645,6 +656,7 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		}
 		a.mu.Unlock()
 		requests.Wait()
+		<-scheduleDone
 		// A request admitted before shutdown may have begun its detached turn
 		// after the first sweep. No further requests can begin one now.
 		a.mu.Lock()
