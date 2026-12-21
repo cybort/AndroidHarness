@@ -268,7 +268,10 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 					fail(w, e)
 					return
 				}
-				write(w, s)
+				write(w, struct {
+					*Session
+					Replies []string `json:"replies,omitempty"`
+				}{s, a.repliesFor(s)})
 			default:
 				http.NotFound(w, r)
 			}
@@ -449,7 +452,9 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 				fail(w, e)
 				return
 			}
-			go func() { defer a.end(id); _ = a.run(context.WithValue(ctx, guiPromptKey{}, true), id, prompt) }()
+			ctx = context.WithValue(ctx, guiPromptKey{}, true)
+			ctx = context.WithValue(ctx, predictRepliesKey{}, p["predictReplies"] == true)
+			go func() { defer a.end(id); _ = a.run(ctx, id, prompt) }()
 			write(w, Obj{"ok": true})
 		case "sandbox/probe":
 			write(w, Obj{"status": probeLinuxLaunch(r.Context())})
@@ -513,6 +518,7 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 					run.cancel()
 				}
 				a.closeTerminals(id)
+				s.clearPrediction()
 				delete(a.sessions, id)
 				e = a.persist()
 			}

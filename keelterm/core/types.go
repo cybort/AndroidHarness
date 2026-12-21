@@ -115,6 +115,7 @@ type Event struct {
 	At   string `json:"at"`
 }
 type Session struct {
+	prediction          *replyPrediction
 	Schedules           map[string]*scheduledJob `json:"schedules,omitempty"`
 	ToolBindingRevision uint64                   `json:"-"`
 	HistoryRevision     uint64                   `json:"historyRevision,omitempty"`
@@ -325,6 +326,7 @@ func (a *App) beginLocked(id string) (context.Context, error) {
 	if s.Busy {
 		return nil, errors.New("session busy")
 	}
+	s.clearPrediction()
 	a.preemptScheduleLocked()
 	ctx, cancel := context.WithCancel(context.Background())
 	a.running[id] = cancel
