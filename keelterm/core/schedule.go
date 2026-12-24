@@ -29,7 +29,7 @@ type scheduledJob struct {
 	Paused      bool             `json:"paused"`
 	Run         string           `json:"run,omitempty"`
 	Last        string           `json:"last"`
-	State       Obj              `json:"state,omitempty"`
+	State       checkpointState  `json:"state,omitempty"`
 	Notice      string           `json:"notice,omitempty"`
 	Published   string           `json:"published,omitempty"`
 	Runs        uint64           `json:"runs"`

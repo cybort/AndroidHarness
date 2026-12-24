@@ -11,12 +11,21 @@ import (
 	"strings"
 )
 
+// Keep numeric IDs exact when parsing commits, cloning jobs and reloading sessions.
+type checkpointState Obj
+
+func (s *checkpointState) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return dec.Decode((*Obj)(s))
+}
+
 type scheduleCommit struct {
-	Mode    string `json:"mode"`
-	Content string `json:"content,omitempty"`
-	State   Obj    `json:"state,omitempty"`
-	Reason  string `json:"reason,omitempty"`
-	Notify  bool   `json:"notify,omitempty"`
+	Mode    string          `json:"mode"`
+	Content string          `json:"content,omitempty"`
+	State   checkpointState `json:"state,omitempty"`
+	Reason  string          `json:"reason,omitempty"`
+	Notify  bool            `json:"notify,omitempty"`
 }
 
 func commitDefinition() Obj {
