@@ -135,6 +135,7 @@ type Session struct {
 	Busy                bool                     `json:"busy"`
 }
 type App struct {
+	predictionsOff bool
 	scheduleActive *scheduledRun
 	collabActive   map[string]collabJob
 	collabPending  []pendingCollab
@@ -177,6 +178,9 @@ func newApp(dir, store string) (*App, error) {
 	} else if e = json.Unmarshal(b, &a.cfg); e != nil {
 		return nil, e
 	}
+	if e = a.loadPredictionPreference(); e != nil {
+		return nil, e
+	}
 	if e = validateConfig(a.cfg); e != nil {
 		return nil, e
 	}
@@ -208,12 +212,18 @@ func newApp(dir, store string) (*App, error) {
 	return a, nil
 }
 func (a *App) config() Config { a.mu.Lock(); defer a.mu.Unlock(); return clone(a.cfg) }
+
+var errStaleConfig = errors.New("settings changed elsewhere; copy your edits, reload the page, then reapply them")
+
 func (a *App) saveConfig(c Config) error {
 	if e := validateConfig(c); e != nil {
 		return e
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if c.PolicyRevision != a.cfg.PolicyRevision {
+		return errStaleConfig
+	}
 	return a.saveConfigLocked(c)
 }
 
@@ -261,7 +271,7 @@ func (a *App) createProfile(cwd, agent, title string, skills []string, identity,
 	if title == "" {
 		title = "New session"
 	}
-	s := &Session{Profile: profile, ID: uid(), Title: title, Cwd: cwd, Agent: agent, Skills: skills, Events: []Event{}, Messages: []Obj{}, Updated: time.Now().Format(time.RFC3339)}
+	s := &Session{Profile: profile, ID: uid(), Title: title, Cwd: cwd, Agent: agent, Skills: skills, Events: []Event{}, Messages: []Obj{}, Updated: time.Now().Format(time.RFC3339Nano)}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.sessions[s.ID] = s

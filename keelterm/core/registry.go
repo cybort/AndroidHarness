@@ -71,7 +71,21 @@ func (a *App) setToolAccess(r ToolAccess) error {
 	}
 	return fmt.Errorf("unknown tool %q", r.Name)
 }
+
+// The profile dialog posts empty arrays for omitted lists. Only normalize
+// these lists: an explicit empty allowedTools denies all tools.
+func canonicalProfileLists(c Config) Config {
+	if len(c.Identities) == 0 {
+		c.Identities = nil
+	}
+	if len(c.Workspaces) == 0 {
+		c.Workspaces = nil
+	}
+	return c
+}
+
 func (a *App) saveConfigLocked(c Config) error {
+	c = canonicalProfileLists(c)
 	for i := range c.Identities {
 		for _, old := range a.cfg.Identities {
 			if c.Identities[i].ID == old.ID {
@@ -86,7 +100,7 @@ func (a *App) saveConfigLocked(c Config) error {
 		}
 	}
 	c.PolicyRevision = a.cfg.PolicyRevision
-	if !reflect.DeepEqual(c, a.cfg) {
+	if !reflect.DeepEqual(c, canonicalProfileLists(a.cfg)) {
 		if c.PolicyRevision == ^uint64(0) {
 			return errors.New("policy revision exhausted")
 		}

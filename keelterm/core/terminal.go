@@ -9,16 +9,17 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"time"
 )
 
 type Terminal struct {
-	mu      sync.Mutex
-	id, sid string
-	p       terminalProcess
-	output  []byte
-	base    int64
-	done    bool
-	exit    string
+	mu       sync.Mutex
+	id, sid  string
+	p        terminalProcess
+	output   []byte
+	base     int64
+	exitedAt time.Time
+	exit     string
 }
 type terminalProcess interface {
 	io.Reader
@@ -53,17 +54,31 @@ func (a *App) terminalStart(sid string) (Obj, error) {
 	if a.sessions[sid] == nil {
 		return nil, errors.New("session deleted")
 	}
-	for _, t := range a.terminals {
-		if t.sid == sid {
+	// Keep final output available to late polls until a new PTY needs the slot.
+	var oldest time.Time
+	var evict string
+	for id, t := range a.terminals {
+		t.mu.Lock()
+		exited := t.exitedAt
+		t.mu.Unlock()
+		if !exited.IsZero() {
+			if oldest.IsZero() || exited.Before(oldest) {
+				oldest, evict = exited, id
+			}
+		} else if t.sid == sid {
 			return Obj{"id": t.id}, nil
 		}
 	}
-	if len(a.terminals) >= 16 {
+	full := len(a.terminals) >= 16
+	if full && evict == "" {
 		return nil, errors.New("terminal limit reached")
 	}
 	p, e := newTerminal(s.Cwd, shellPath(), 80, 24)
 	if e != nil {
 		return nil, e
+	}
+	if full {
+		delete(a.terminals, evict)
 	}
 	t := &Terminal{id: uid(), sid: sid, p: p}
 	a.terminals[t.id] = t
@@ -90,7 +105,7 @@ func (t *Terminal) collect() {
 	}
 	e := t.p.Wait()
 	t.mu.Lock()
-	t.done = true
+	t.exitedAt = time.Now()
 	if e != nil {
 		t.exit = e.Error()
 	}
@@ -145,12 +160,13 @@ func (a *App) terminalOutput(w http.ResponseWriter, r *http.Request) {
 	var cursor int64
 	fmt.Sscan(r.URL.Query().Get("cursor"), &cursor)
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	lost := cursor < t.base || cursor > t.base+int64(len(t.output))
 	if lost {
 		cursor = t.base
 	}
-	write(w, Obj{"data": base64.StdEncoding.EncodeToString(t.output[cursor-t.base:]), "next": t.base + int64(len(t.output)), "lost": lost, "done": t.done, "exit": t.exit})
+	out := Obj{"data": base64.StdEncoding.EncodeToString(t.output[cursor-t.base:]), "next": t.base + int64(len(t.output)), "lost": lost, "done": !t.exitedAt.IsZero(), "exit": t.exit}
+	t.mu.Unlock()
+	write(w, out)
 }
 func (a *App) closeTerminals(sid string) {
 	for id, t := range a.terminals {

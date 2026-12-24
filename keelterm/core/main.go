@@ -159,10 +159,33 @@ func write(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
 }
-func fail(w http.ResponseWriter, e error) { w.WriteHeader(400); write(w, Obj{"error": e.Error()}) }
+func fail(w http.ResponseWriter, e error) {
+	status := http.StatusBadRequest
+	if errors.Is(e, errStaleConfig) {
+		status = http.StatusConflict
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	write(w, Obj{"error": e.Error()})
+}
 func readBody(w http.ResponseWriter, r *http.Request, v any) error {
 	return json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(v)
 }
+
+func sortSessionList(list []Obj) {
+	updated := make(map[string]time.Time, len(list))
+	for _, session := range list {
+		updated[str(session["id"])], _ = time.Parse(time.RFC3339Nano, str(session["updated"]))
+	}
+	sort.Slice(list, func(i, j int) bool {
+		left, right := str(list[i]["id"]), str(list[j]["id"])
+		if updated[left].Equal(updated[right]) {
+			return left < right
+		}
+		return updated[left].After(updated[right])
+	})
+}
+
 func (a *App) serveGUI(port int, noOpen bool) error {
 	return a.serveGUIContext(context.Background(), port, noOpen, nil)
 }
@@ -258,10 +281,11 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 					}
 					list = append(list, Obj{"scheduleNotices": notices, "id": s.ID, "title": s.Title, "agent": s.Agent, "identityId": identity, "identityName": name, "workspaceId": ws, "updated": s.Updated, "busy": s.Busy})
 				}
+				predictionsEnabled := !a.predictionsOff
 				a.mu.Unlock()
-				sort.Slice(list, func(i, j int) bool { return str(list[i]["updated"]) > str(list[j]["updated"]) })
+				sortSessionList(list)
 				c := a.config()
-				write(w, Obj{"sessions": list, "config": c, "skills": skills(c), "tools": append(toolDefs(c, "gui"), a.extraToolDefs(c)...), "dataDir": a.dir, "storage": a.db.kind(), "mcpUrl": origin + "/mcp", "permissions": a.permissionList(), "grants": a.grantList(), "sandboxAudit": a.auditList(), "executionBackends": a.backendStatus()})
+				write(w, Obj{"sessions": list, "predictionsEnabled": predictionsEnabled, "config": c, "skills": skills(c), "tools": append(toolDefs(c, "gui"), a.extraToolDefs(c)...), "dataDir": a.dir, "storage": a.db.kind(), "mcpUrl": origin + "/mcp", "permissions": a.permissionList(), "grants": a.grantList(), "sandboxAudit": a.auditList(), "executionBackends": a.backendStatus()})
 			case "session":
 				s, e := a.get(r.URL.Query().Get("id"))
 				if e != nil {
@@ -301,6 +325,19 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 			write(w, Obj{"ok": true})
 			return
 		}
+		if path == "config" {
+			var c Config
+			if e := readBody(w, r, &c); e != nil {
+				fail(w, e)
+				return
+			}
+			if e := a.saveConfig(c); e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, Obj{"ok": true})
+			return
+		}
 		var p Obj
 		if e := readBody(w, r, &p); e != nil {
 			fail(w, e)
@@ -308,6 +345,17 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		}
 		id := str(p["id"])
 		switch path {
+		case "predictions":
+			enabled, ok := p["enabled"].(bool)
+			if !ok {
+				fail(w, errors.New("enabled must be a boolean"))
+				return
+			}
+			if e := a.setPredictionsEnabled(enabled); e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, Obj{"enabled": enabled})
 		case "schedule":
 			hasProbe := false
 			for k, v := range obj(p["spec"]) {
@@ -418,18 +466,6 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 				return
 			}
 			write(w, Obj{"ok": true})
-		case "config":
-			b, _ := json.Marshal(p)
-			var c Config
-			if e := json.Unmarshal(b, &c); e != nil {
-				fail(w, e)
-				return
-			}
-			if e := a.saveConfig(c); e != nil {
-				fail(w, e)
-				return
-			}
-			write(w, Obj{"ok": true})
 		case "new":
 			names := []string{}
 			for _, v := range arr(p["skills"]) {
@@ -492,8 +528,11 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 			s := a.sessions[id]
 			var e error
 			if s != nil && strings.TrimSpace(str(p["title"])) != "" {
+				oldTitle := s.Title
 				s.Title = str(p["title"])
-				e = a.persist()
+				if e = a.persist(); e != nil {
+					s.Title = oldTitle
+				}
 			} else {
 				e = errors.New("unknown session or empty title")
 			}
@@ -510,17 +549,20 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 			if s == nil || s.Busy {
 				e = errors.New("unknown or busy session")
 			} else {
-				if peer := a.peers[id]; peer != nil {
-					peer.close()
-					delete(a.peers, id)
-				}
-				if run := a.scheduleActive; run != nil && run.sid == id {
-					run.cancel()
-				}
-				a.closeTerminals(id)
-				s.clearPrediction()
 				delete(a.sessions, id)
-				e = a.persist()
+				if e = a.persist(); e != nil {
+					a.sessions[id] = s
+				} else {
+					s.clearPrediction()
+					if peer := a.peers[id]; peer != nil {
+						peer.close()
+						delete(a.peers, id)
+					}
+					if run := a.scheduleActive; run != nil && run.sid == id {
+						run.cancel()
+					}
+					a.closeTerminals(id)
+				}
 			}
 			a.mu.Unlock()
 			if e != nil {
@@ -662,6 +704,9 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		_ = srv.Close()
 		cancelTurns := func() {
 			a.collabStopping = true
+			for _, s := range a.sessions {
+				s.clearPrediction()
+			}
 			a.collabPending = nil
 			a.collabScopes = nil
 			if a.collabWorkflow != nil {
