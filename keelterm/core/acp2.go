@@ -168,10 +168,16 @@ func (v *ACP2) handle(q RPC) {
 		v.state(sid, "idle", "", nil)
 		v.w.reply(q.ID, Obj{}, nil)
 	case "session/list":
+		cwd := str(p["cwd"])
+		if filepath.IsAbs(cwd) {
+			if root, err := filepath.EvalSymlinks(filepath.Clean(cwd)); err == nil {
+				cwd = root
+			}
+		}
 		v.a.mu.Lock()
 		list := []Obj{}
 		for _, s := range v.a.sessions {
-			if str(p["cwd"]) == "" || s.Cwd == str(p["cwd"]) {
+			if cwd == "" || s.Cwd == cwd {
 				list = append(list, Obj{"sessionId": s.ID, "cwd": s.Cwd, "title": s.Title, "updatedAt": s.Updated})
 			}
 		}
