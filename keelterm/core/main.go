@@ -487,8 +487,11 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 			s := a.sessions[id]
 			var e error
 			if s != nil && strings.TrimSpace(str(p["title"])) != "" {
+				oldTitle := s.Title
 				s.Title = str(p["title"])
-				e = a.persist()
+				if e = a.persist(); e != nil {
+					s.Title = oldTitle
+				}
 			} else {
 				e = errors.New("unknown session or empty title")
 			}
@@ -505,16 +508,19 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 			if s == nil || s.Busy {
 				e = errors.New("unknown or busy session")
 			} else {
-				if peer := a.peers[id]; peer != nil {
-					peer.close()
-					delete(a.peers, id)
-				}
-				if run := a.scheduleActive; run != nil && run.sid == id {
-					run.cancel()
-				}
-				a.closeTerminals(id)
 				delete(a.sessions, id)
-				e = a.persist()
+				if e = a.persist(); e != nil {
+					a.sessions[id] = s
+				} else {
+					if peer := a.peers[id]; peer != nil {
+						peer.close()
+						delete(a.peers, id)
+					}
+					if run := a.scheduleActive; run != nil && run.sid == id {
+						run.cancel()
+					}
+					a.closeTerminals(id)
+				}
 			}
 			a.mu.Unlock()
 			if e != nil {
