@@ -203,8 +203,10 @@ func TestPTY(t *testing.T) {
 	}
 	t.Fatal("PTY timeout")
 }
+
 func TestACP2SessionListWorkspace(t *testing.T) {
-	w := newRewindWire(t, appTest(t))
+	a := appTest(t)
+	w := newRewindWire(t, a)
 	id := 0
 	call := func(t *testing.T, method string, params Obj) Obj {
 		t.Helper()
@@ -248,6 +250,10 @@ func TestACP2SessionListWorkspace(t *testing.T) {
 			t.Skip(err)
 		}
 		check(t, Obj{"cwd": alias}, first)
+		a.mu.Lock()
+		a.sessions["legacy"] = &Session{ID: "legacy", Cwd: alias}
+		a.mu.Unlock()
+		check(t, Obj{"cwd": alias}, first, "legacy")
 	})
 }
 
