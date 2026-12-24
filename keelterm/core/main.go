@@ -171,6 +171,21 @@ func fail(w http.ResponseWriter, e error) {
 func readBody(w http.ResponseWriter, r *http.Request, v any) error {
 	return json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(v)
 }
+
+func sortSessionList(list []Obj) {
+	updated := make(map[string]time.Time, len(list))
+	for _, session := range list {
+		updated[str(session["id"])], _ = time.Parse(time.RFC3339Nano, str(session["updated"]))
+	}
+	sort.Slice(list, func(i, j int) bool {
+		left, right := str(list[i]["id"]), str(list[j]["id"])
+		if updated[left].Equal(updated[right]) {
+			return left < right
+		}
+		return updated[left].After(updated[right])
+	})
+}
+
 func (a *App) serveGUI(port int, noOpen bool) error {
 	return a.serveGUIContext(context.Background(), port, noOpen, nil)
 }
@@ -267,7 +282,7 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 					list = append(list, Obj{"scheduleNotices": notices, "id": s.ID, "title": s.Title, "agent": s.Agent, "identityId": identity, "identityName": name, "workspaceId": ws, "updated": s.Updated, "busy": s.Busy})
 				}
 				a.mu.Unlock()
-				sort.Slice(list, func(i, j int) bool { return str(list[i]["updated"]) > str(list[j]["updated"]) })
+				sortSessionList(list)
 				c := a.config()
 				write(w, Obj{"sessions": list, "config": c, "skills": skills(c), "tools": append(toolDefs(c, "gui"), a.extraToolDefs(c)...), "dataDir": a.dir, "storage": a.db.kind(), "mcpUrl": origin + "/mcp", "permissions": a.permissionList(), "grants": a.grantList(), "sandboxAudit": a.auditList(), "executionBackends": a.backendStatus()})
 			case "session":

@@ -266,7 +266,7 @@ func (a *App) createProfile(cwd, agent, title string, skills []string, identity,
 	if title == "" {
 		title = "New session"
 	}
-	s := &Session{Profile: profile, ID: uid(), Title: title, Cwd: cwd, Agent: agent, Skills: skills, Events: []Event{}, Messages: []Obj{}, Updated: time.Now().Format(time.RFC3339)}
+	s := &Session{Profile: profile, ID: uid(), Title: title, Cwd: cwd, Agent: agent, Skills: skills, Events: []Event{}, Messages: []Obj{}, Updated: time.Now().Format(time.RFC3339Nano)}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.sessions[s.ID] = s
