@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -196,4 +197,41 @@ func TestACPClientSubprocess(t *testing.T) {
 	}
 	a.peers[s.ID].close()
 	<-a.peers[s.ID].done
+}
+
+func TestSessionCreationPrecision(t *testing.T) {
+	a := appTest(t)
+	synctest.Test(t, func(t *testing.T) {
+		for range 2 {
+			time.Sleep(time.Nanosecond)
+			s, err := a.create(a.dir, "local", "test", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := time.Now().Format(time.RFC3339Nano); s.Updated != want {
+				t.Errorf("created at %s, want %s", s.Updated, want)
+			}
+		}
+	})
+}
+
+func TestSessionListOrder(t *testing.T) {
+	for _, tc := range []struct{ name, first, second, want string }{
+		{"later update", "2026-01-01T12:00:00.1Z", "2026-01-01T12:00:00.2Z", "b"},
+		{"UTC fork", "2026-01-01T12:00:00.5Z", "2026-01-01T12:00:00Z", "a"},
+		{"offset", "2026-01-01T12:00:00Z", "2026-01-01T13:00:00+02:00", "a"},
+		{"same instant", "2026-01-01T12:00:00Z", "2026-01-01T13:00:00+01:00", "a"},
+		{"legacy tie", "2026-01-01T12:00:00Z", "2026-01-01T12:00:00Z", "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := Obj{"id": "a", "updated": tc.first}
+			b := Obj{"id": "b", "updated": tc.second}
+			for _, list := range [][]Obj{{a, b}, {b, a}} {
+				sortSessionList(list)
+				if list[0]["id"] != tc.want {
+					t.Fatalf("got %v before %v", list[0], list[1])
+				}
+			}
+		})
+	}
 }
