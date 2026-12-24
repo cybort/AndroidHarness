@@ -61,6 +61,47 @@ func newJob(t *testing.T, a *App, id string, extra Obj) *scheduledJob {
 	}
 	return result.(*scheduledJob)
 }
+func TestScheduleProfileSave(t *testing.T) {
+	a := appTest(t)
+	s, err := a.create(a.dir, "local", "schedule", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := newJob(t, a, s.ID, nil)
+	if _, err := a.scheduleAction(s.ID, "pause", j.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	c := a.config()
+	c.Identities = []Identity{}
+	c.Workspaces = []Workspace{}
+	if err := a.saveConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.config().PolicyRevision; got != c.PolicyRevision {
+		t.Errorf("unchanged profile save advanced policy revision from %d to %d", c.PolicyRevision, got)
+	}
+	if _, err := a.scheduleAction(s.ID, "resume", j.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	c.Identities = []Identity{{ID: "limited", Name: "Limited", Revision: 1}}
+	if err := a.saveConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.scheduleAction(s.ID, "resume", j.ID, nil); err == nil {
+		t.Fatal("schedule survived an identity change")
+	}
+	c = a.config()
+	c.Identities[0].AllowedTools = &[]string{}
+	if err := a.saveConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.config(); got.PolicyRevision != c.PolicyRevision+1 || got.Identities[0].Revision != 2 {
+		t.Fatal("explicitly denying all tools must advance both revisions")
+	}
+}
+
 func TestScheduledContextBound(t *testing.T) {
 	var count atomic.Int32
 	a, id := scheduleFixture(t, func(input string) string {
