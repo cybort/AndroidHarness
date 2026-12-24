@@ -39,6 +39,7 @@ func TestToolsAndMCP(t *testing.T) {
 	if len(toolDefs(c, "mcp")) != 1 {
 		t.Fatal("hidden tool listed")
 	}
+	c = a.config()
 	c.Tools[0].Expose = true
 	if e := a.saveConfig(c); e != nil {
 		t.Fatal(e)

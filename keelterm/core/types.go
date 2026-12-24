@@ -207,12 +207,18 @@ func newApp(dir, store string) (*App, error) {
 	return a, nil
 }
 func (a *App) config() Config { a.mu.Lock(); defer a.mu.Unlock(); return clone(a.cfg) }
+
+var errStaleConfig = errors.New("settings changed elsewhere; copy your edits, reload the page, then reapply them")
+
 func (a *App) saveConfig(c Config) error {
 	if e := validateConfig(c); e != nil {
 		return e
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if c.PolicyRevision != a.cfg.PolicyRevision {
+		return errStaleConfig
+	}
 	return a.saveConfigLocked(c)
 }
 
