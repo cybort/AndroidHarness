@@ -168,10 +168,18 @@ func (v *ACP2) handle(q RPC) {
 		v.state(sid, "idle", "", nil)
 		v.w.reply(q.ID, Obj{}, nil)
 	case "session/list":
+		cwd := str(p["cwd"])
+		// Older sessions may still store the original symlink path.
+		resolved := cwd
+		if filepath.IsAbs(cwd) {
+			if root, err := filepath.EvalSymlinks(filepath.Clean(cwd)); err == nil {
+				resolved = root
+			}
+		}
 		v.a.mu.Lock()
 		list := []Obj{}
 		for _, s := range v.a.sessions {
-			if str(p["cwd"]) == "" || s.Cwd == str(p["cwd"]) {
+			if cwd == "" || s.Cwd == cwd || s.Cwd == resolved {
 				list = append(list, Obj{"sessionId": s.ID, "cwd": s.Cwd, "title": s.Title, "updatedAt": s.Updated})
 			}
 		}

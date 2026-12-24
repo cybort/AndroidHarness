@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -202,6 +203,60 @@ func TestPTY(t *testing.T) {
 	}
 	t.Fatal("PTY timeout")
 }
+
+func TestACP2SessionListWorkspace(t *testing.T) {
+	a := appTest(t)
+	w := newRewindWire(t, a)
+	id := 0
+	call := func(t *testing.T, method string, params Obj) Obj {
+		t.Helper()
+		id++
+		w.send(t, id, method, params)
+		r, _ := w.until(t, id)
+		if r.Error != nil {
+			t.Fatalf("%s: %v", method, r.Error)
+		}
+		return obj(r.Result)
+	}
+	call(t, "initialize", Obj{"protocolVersion": 2})
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	newSession := func(cwd string) string {
+		return str(call(t, "session/new", Obj{"cwd": cwd, "mcpServers": []Obj{}})["sessionId"])
+	}
+	first, second := newSession(root), newSession(t.TempDir())
+	check := func(t *testing.T, params Obj, want ...string) {
+		t.Helper()
+		var got []string
+		for _, session := range arr(call(t, "session/list", params)["sessions"]) {
+			got = append(got, str(obj(session)["sessionId"]))
+		}
+		t.Logf("session/list %v: %d sessions", params, len(got))
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("session/list %v: got %v, want %v", params, got, want)
+		}
+	}
+	check(t, Obj{"cwd": root}, first)
+	check(t, Obj{"cwd": root + string(filepath.Separator)}, first)
+	check(t, Obj{"cwd": filepath.Join(root, "missing")})
+	check(t, Obj{}, first, second)
+	check(t, Obj{"cwd": ""}, first, second)
+	t.Run("symlink", func(t *testing.T) {
+		alias := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(root, alias); err != nil {
+			t.Skip(err)
+		}
+		check(t, Obj{"cwd": alias}, first)
+		a.mu.Lock()
+		a.sessions["legacy"] = &Session{ID: "legacy", Cwd: alias}
+		a.mu.Unlock()
+		check(t, Obj{"cwd": alias}, first, "legacy")
+	})
+}
+
 func TestACP2QueueReplay(t *testing.T) {
 	a := appTest(t)
 	release := make(chan struct{})
