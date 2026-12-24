@@ -159,7 +159,15 @@ func write(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
 }
-func fail(w http.ResponseWriter, e error) { w.WriteHeader(400); write(w, Obj{"error": e.Error()}) }
+func fail(w http.ResponseWriter, e error) {
+	status := http.StatusBadRequest
+	if errors.Is(e, errStaleConfig) {
+		status = http.StatusConflict
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	write(w, Obj{"error": e.Error()})
+}
 func readBody(w http.ResponseWriter, r *http.Request, v any) error {
 	return json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(v)
 }
@@ -298,6 +306,19 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 			write(w, Obj{"ok": true})
 			return
 		}
+		if path == "config" {
+			var c Config
+			if e := readBody(w, r, &c); e != nil {
+				fail(w, e)
+				return
+			}
+			if e := a.saveConfig(c); e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, Obj{"ok": true})
+			return
+		}
 		var p Obj
 		if e := readBody(w, r, &p); e != nil {
 			fail(w, e)
@@ -411,18 +432,6 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 				return
 			}
 			if e := a.setToolAccess(req); e != nil {
-				fail(w, e)
-				return
-			}
-			write(w, Obj{"ok": true})
-		case "config":
-			b, _ := json.Marshal(p)
-			var c Config
-			if e := json.Unmarshal(b, &c); e != nil {
-				fail(w, e)
-				return
-			}
-			if e := a.saveConfig(c); e != nil {
 				fail(w, e)
 				return
 			}

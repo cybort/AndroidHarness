@@ -1,11 +1,20 @@
 'use strict';
 const $=id=>document.getElementById(id);let token=location.hash.slice(1)||sessionStorage.getItem('keel-token')||'';if(location.hash){sessionStorage.setItem('keel-token',token);history.replaceState(null,'',location.pathname)}let state=null,current=null,session=null,signature='',modalAction=null,polling=false;let sessionView=sessionStorage.getItem('keel-session-view')||'session';let sessionFeed=null,sessionFeedId=null,refreshTimer=null;
 const el=(tag,text,cls)=>{let e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
-async function api(path,body){let r=await fetch('/api/'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});if(!r.ok){let msg=await r.text();try{msg=JSON.parse(msg).error||msg}catch{}throw Error(msg)}return r.json()}
+class ConfigConflict extends Error {}
+async function api(path,body){let r=await fetch('/api/'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});if(path==='config'&&r.status===409)throw new ConfigConflict();if(!r.ok){let msg=await r.text();try{msg=JSON.parse(msg).error||msg}catch{}throw Error(msg)}return r.json()}
 let toastTimer;function toast(s){$('toast').textContent=s;$('toast').style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').style.display='none',4500)}
 function btn(text,fn){let b=el('button',text);b.type='button';b.onclick=fn;return b}function label(text,control){let l=el('label',text);$('dialogBody').append(l,control);return control}function input(value='',placeholder=''){let e=el('input');e.value=value;e.placeholder=placeholder;return e}function area(value,rows=12){let e=el('textarea');e.value=value;e.rows=rows;return e}function select(values){let e=el('select');for(let [v,t] of values){let o=el('option',t);o.value=v;e.append(o)}return e}
 function dialog(title,action){$('dialogTitle').textContent=title;$('dialogBody').replaceChildren();modalAction=action;$('submit').textContent='确认';$('submit').disabled=false;if(!$('modal').open)$('modal').showModal()}
-$('close').onclick=()=>$('modal').close();$('dialogForm').onsubmit=async e=>{e.preventDefault();$('submit').disabled=true;try{let keep=await modalAction();if(keep!==false)$('modal').close();await refresh()}catch(e){toast(e.message)}finally{$('submit').disabled=false}};
+$('close').onclick=()=>$('modal').close();$('dialogForm').onsubmit=async e=>{e.preventDefault();$('submit').disabled=true;try{let keep=await modalAction();if(keep!==false)$('modal').close();await refresh()}catch(e){
+  if(e instanceof ConfigConflict){
+    const warning=$('configConflict')||el('p','配置已在其他窗口更改。请先复制你的修改，刷新页面后再重新应用。');
+    warning.id='configConflict';
+    warning.setAttribute('role','alert');
+    $('dialogBody').append(warning);
+    warning.scrollIntoView({block:'nearest'});
+  }else toast(e.message)
+}finally{$('submit').disabled=false}};
 let seenScheduleNotices=null;
 function showScheduleNotices(sessions){
  const next=new Set(),changed=[];
