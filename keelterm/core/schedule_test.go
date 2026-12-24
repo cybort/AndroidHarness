@@ -102,6 +102,33 @@ func TestScheduleProfileSave(t *testing.T) {
 	}
 }
 
+func TestScheduledCheckpointIDs(t *testing.T) {
+	const state = `{"lastId":9007199254740993,"nested":[18446744073709551615]}`
+	var calls atomic.Int32
+	a, id := scheduleFixture(t, func(input string) string {
+		n := calls.Add(1)
+		if n == 1 {
+			return `{"mode":"checkpoint","state":` + state + `}`
+		}
+		t.Logf("request %d: %s", n, input)
+		if input != `{"task":"check","checkpoint":`+state+`}` {
+			t.Errorf("request %d: expected exact checkpoint %s", n, state)
+		}
+		return `{"mode":"discard"}`
+	})
+	j := newJob(t, a, id, nil)
+	a.scheduleTick(context.Background(), j.Next)
+	a.scheduleTick(context.Background(), j.Next+60)
+	reopened, err := newApp(a.dir, "sessions.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened.scheduleTick(context.Background(), j.Next+120)
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("got %d requests, want 3", got)
+	}
+}
+
 func TestScheduledContextBound(t *testing.T) {
 	var count atomic.Int32
 	a, id := scheduleFixture(t, func(input string) string {
