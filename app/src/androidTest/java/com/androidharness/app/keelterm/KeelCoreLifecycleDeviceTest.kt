@@ -8,6 +8,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.ServerSocket
+import java.net.InetAddress
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -94,6 +96,37 @@ class KeelCoreLifecycleDeviceTest {
             workspace?.let(broker::clear)
             source.delete()
             delayed.delete()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun predictionOptOutSurvivesEmbeddedPortChange() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = File(ctx.cacheDir, "keelterm-predictions-${UUID.randomUUID()}").apply { mkdirs() }
+        val broker = SafWorkspaceBroker(ctx, { _, _ -> }, { _, _ -> true })
+        val host = KeelCoreHost()
+        val old = Any()
+        val next = Any()
+        try {
+            val first = JSONObject(host.open(old, dir.absolutePath, KeelSafCallbacks(broker)))
+            assertFalse(first.toString(), first.has("error"))
+            assertTrue(request(first, "state").getBoolean("predictionsEnabled"))
+            assertFalse(request(first, "predictions", JSONObject().put("enabled", false)).getBoolean("enabled"))
+            assertTrue(JSONObject(host.close(old)).optBoolean("ok"))
+            val port = URL(first.getString("url")).port
+            ServerSocket(port, 1, InetAddress.getByName("127.0.0.1")).use {
+                val reopened = JSONObject(host.open(next, dir.absolutePath, KeelSafCallbacks(broker)))
+                assertFalse(reopened.toString(), reopened.has("error"))
+                assertNotEquals(port, URL(reopened.getString("url")).port)
+                assertFalse(request(reopened, "state").getBoolean("predictionsEnabled"))
+                assertTrue(request(reopened, "predictions", JSONObject().put("enabled", true)).getBoolean("enabled"))
+            }
+        } finally {
+            runCatching { host.close(next) }
+            runCatching { host.close(old) }
+            if (runCatching { JSONObject(NativeCore.stop()).optBoolean("ok") }.getOrDefault(false)) {
+                runCatching { NativeCore.installSaf(null) }
+            }
             dir.deleteRecursively()
         }
     }

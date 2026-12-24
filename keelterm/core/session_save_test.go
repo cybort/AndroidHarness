@@ -75,6 +75,9 @@ func TestSessionSaveRollback(t *testing.T) {
 	run, stop := context.WithCancel(context.Background())
 	defer stop()
 	a.scheduleActive = &scheduledRun{sid: second, cancel: stop}
+	predictionCtx, cancelPrediction := context.WithCancel(context.Background())
+	defer cancelPrediction()
+	a.sessions[second].prediction = &replyPrediction{cancel: cancelPrediction}
 	// A directory as the save target fails even when running as root.
 	a.db = jsonStore(a.dir)
 
@@ -83,6 +86,9 @@ func TestSessionSaveRollback(t *testing.T) {
 	remove := Obj{"id": second}
 	post("rename", rename, 400)
 	post("delete", remove, 400)
+	if predictionCtx.Err() != nil {
+		t.Error("failed delete canceled prediction")
+	}
 	if run.Err() != nil {
 		t.Error("failed delete canceled scheduled run")
 	}
@@ -110,6 +116,9 @@ func TestSessionSaveRollback(t *testing.T) {
 
 	post("rename", rename, 200)
 	post("delete", remove, 200)
+	if predictionCtx.Err() == nil {
+		t.Error("successful delete did not cancel prediction")
+	}
 	if run.Err() == nil {
 		t.Error("successful delete did not cancel scheduled run")
 	}

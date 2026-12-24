@@ -282,17 +282,21 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 					list = append(list, Obj{"scheduleNotices": notices, "id": s.ID, "title": s.Title, "agent": s.Agent, "identityId": identity, "identityName": name, "workspaceId": ws, "updated": s.Updated, "busy": s.Busy})
 				}
 				pending := a.savePending
+				predictionsEnabled := !a.predictionsOff
 				a.mu.Unlock()
 				sortSessionList(list)
 				c := a.config()
-				write(w, Obj{"savePending": pending, "sessions": list, "config": c, "skills": skills(c), "tools": append(toolDefs(c, "gui"), a.extraToolDefs(c)...), "dataDir": a.dir, "storage": a.db.kind(), "mcpUrl": origin + "/mcp", "permissions": a.permissionList(), "grants": a.grantList(), "sandboxAudit": a.auditList(), "executionBackends": a.backendStatus()})
+				write(w, Obj{"savePending": pending, "sessions": list, "predictionsEnabled": predictionsEnabled, "config": c, "skills": skills(c), "tools": append(toolDefs(c, "gui"), a.extraToolDefs(c)...), "dataDir": a.dir, "storage": a.db.kind(), "mcpUrl": origin + "/mcp", "permissions": a.permissionList(), "grants": a.grantList(), "sandboxAudit": a.auditList(), "executionBackends": a.backendStatus()})
 			case "session":
 				s, e := a.get(r.URL.Query().Get("id"))
 				if e != nil {
 					fail(w, e)
 					return
 				}
-				write(w, s)
+				write(w, struct {
+					*Session
+					Replies []string `json:"replies,omitempty"`
+				}{s, a.repliesFor(s)})
 			default:
 				http.NotFound(w, r)
 			}
@@ -342,6 +346,17 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		}
 		id := str(p["id"])
 		switch path {
+		case "predictions":
+			enabled, ok := p["enabled"].(bool)
+			if !ok {
+				fail(w, errors.New("enabled must be a boolean"))
+				return
+			}
+			if e := a.setPredictionsEnabled(enabled); e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, Obj{"enabled": enabled})
 		case "schedule":
 			hasProbe := false
 			for k, v := range obj(p["spec"]) {
@@ -469,7 +484,7 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 				fail(w, errors.New("empty prompt"))
 				return
 			}
-			if e := a.startPrompt(id, prompt); e != nil {
+			if e := a.startPrompt(id, prompt, p["predictReplies"] == true); e != nil {
 				fail(w, e)
 				return
 			}
@@ -547,6 +562,7 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 				if e = a.persist(); e != nil {
 					a.sessions[id] = s
 				} else {
+					s.clearPrediction()
 					if peer := a.peers[id]; peer != nil {
 						peer.close()
 						delete(a.peers, id)
@@ -697,6 +713,9 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		_ = srv.Close()
 		cancelTurns := func() {
 			a.collabStopping = true
+			for _, s := range a.sessions {
+				s.clearPrediction()
+			}
 			a.collabPending = nil
 			a.collabScopes = nil
 			if a.collabWorkflow != nil {

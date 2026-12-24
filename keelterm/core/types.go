@@ -115,6 +115,7 @@ type Event struct {
 	At   string `json:"at"`
 }
 type Session struct {
+	prediction          *replyPrediction
 	Schedules           map[string]*scheduledJob `json:"schedules,omitempty"`
 	ToolBindingRevision uint64                   `json:"-"`
 	HistoryRevision     uint64                   `json:"historyRevision,omitempty"`
@@ -135,6 +136,7 @@ type Session struct {
 }
 type App struct {
 	savePending    bool
+	predictionsOff bool
 	scheduleActive *scheduledRun
 	collabActive   map[string]collabJob
 	collabPending  []pendingCollab
@@ -175,6 +177,9 @@ func newApp(dir, store string) (*App, error) {
 	} else if e != nil {
 		return nil, e
 	} else if e = json.Unmarshal(b, &a.cfg); e != nil {
+		return nil, e
+	}
+	if e = a.loadPredictionPreference(); e != nil {
 		return nil, e
 	}
 	if e = validateConfig(a.cfg); e != nil {
@@ -357,6 +362,7 @@ func (a *App) checkIdleLocked(id string) (*Session, error) {
 }
 
 func (a *App) startLocked(s *Session) context.Context {
+	s.clearPrediction()
 	a.preemptScheduleLocked()
 	ctx, cancel := context.WithCancel(context.Background())
 	a.running[s.ID] = cancel
@@ -401,7 +407,7 @@ func (a *App) run(ctx context.Context, id, prompt string) error {
 	return a.runTurn(ctx, s, prompt, false)
 }
 
-func (a *App) startPrompt(id, prompt string) error {
+func (a *App) startPrompt(id, prompt string, predictReplies bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s, err := a.idleSessionLocked(id)
@@ -422,6 +428,7 @@ func (a *App) startPrompt(id, prompt string) error {
 		return fmt.Errorf("保存失败，未发送：%w", err)
 	}
 	ctx := a.startLocked(s)
+	ctx = context.WithValue(ctx, predictRepliesKey{}, predictReplies)
 	go func() {
 		defer a.end(id)
 		_ = a.runTurn(context.WithValue(ctx, guiPromptKey{}, true), prior, prompt, true)

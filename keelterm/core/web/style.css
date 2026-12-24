@@ -9,3 +9,8 @@
 
 #saveWarning:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 14px;background:#33291b;color:#ffda99;border-bottom:1px solid #795b2e}
 #saveWarning button{flex-shrink:0;color:inherit;border-color:#99713d}
+
+#predict[aria-pressed=true]{color:var(--green);border-color:var(--green)}
+#replies:not([hidden]){display:flex;flex-wrap:wrap;gap:6px;max-height:min(18dvh,132px);overflow:auto;margin-bottom:8px}
+#replies button{max-width:100%;text-align:left;overflow-wrap:anywhere;padding:6px 10px;border-radius:12px;font-size:13px}
+@media(max-width:600px){#replies:not([hidden]){flex-wrap:nowrap}#replies button{flex:none;max-width:80%}.toolbar{flex-wrap:wrap}}

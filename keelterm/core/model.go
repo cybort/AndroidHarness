@@ -102,6 +102,9 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 		}
 		if len(calls) == 0 {
 			a.addMessages(s.ID, clean)
+			if ctx.Value(predictRepliesKey{}) == true && ctx.Err() == nil && str(clean["content"]) != "" {
+				a.startPrediction(s.ID, model, messages)
+			}
 			return nil
 		}
 		batch := []Obj{clean}

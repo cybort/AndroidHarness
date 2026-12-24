@@ -240,6 +240,7 @@ func (a *App) takeoverSession(id, identity string) (*Session, error) {
 		run.cancel()
 	}
 	old := clone(s)
+	s.clearPrediction()
 	s.ReviewCursor = reviewCursor{}
 	s.Profile = p
 	p.ExtraSkills = extras
