@@ -134,6 +134,7 @@ type Session struct {
 	Busy                bool                     `json:"busy"`
 }
 type App struct {
+	savePending    bool
 	scheduleActive *scheduledRun
 	collabActive   map[string]collabJob
 	collabPending  []pendingCollab
@@ -223,8 +224,25 @@ func (a *App) saveConfig(c Config) error {
 }
 
 // Caller holds a.mu; broadcast even when a write fails so the UI remains truthful.
-func (a *App) signal()        { a.revision++; close(a.changed); a.changed = make(chan struct{}) }
-func (a *App) persist() error { a.signal(); return a.db.save(a.sessions) }
+func (a *App) signal() { a.revision++; close(a.changed); a.changed = make(chan struct{}) }
+func (a *App) persist() error {
+	a.signal()
+	err := a.db.save(a.sessions)
+	if err == nil {
+		// Both stores commit the entire session set, including any pending turns.
+		a.savePending = false
+	}
+	return err
+}
+
+// Turn output cannot be rolled back without losing work already performed.
+func (a *App) persistTurnLocked() {
+	if err := a.persist(); err != nil {
+		a.savePending = true
+		fmt.Fprintln(os.Stderr, "persist:", err)
+	}
+}
+
 func (a *App) create(cwd, agent, title string, skills []string) (*Session, error) {
 	return a.createProfile(cwd, agent, title, skills, "", "", "")
 }
@@ -295,12 +313,9 @@ func (a *App) emit(id, kind, text string, data Obj) {
 	ev := Event{kind, text, data, time.Now().Format(time.RFC3339Nano)}
 	s.Events = append(s.Events, ev)
 	s.Updated = ev.At
-	e := a.persist()
+	a.persistTurnLocked()
 	cb := a.listeners[id]
 	a.mu.Unlock()
-	if e != nil {
-		fmt.Fprintln(os.Stderr, "persist:", e)
-	}
 	if cb != nil {
 		cb(ev)
 	}
@@ -310,20 +325,27 @@ func (a *App) addMessages(id string, m ...Obj) {
 	defer a.mu.Unlock()
 	if s := a.sessions[id]; s != nil {
 		s.Messages = append(s.Messages, m...)
-		if e := a.persist(); e != nil {
-			fmt.Fprintln(os.Stderr, e)
-		}
+		a.persistTurnLocked()
 	}
 }
 func (a *App) begin(id string) (context.Context, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	s, err := a.idleSessionLocked(id)
+	if err != nil {
+		return nil, err
+	}
+	return a.startLocked(s), nil
+}
+
+func (a *App) idleSessionLocked(id string) (*Session, error) {
 	if a.acpOwners[id] != "" {
 		return nil, errors.New("session attached to ACP; close that connection first")
 	}
-	return a.beginLocked(id)
+	return a.checkIdleLocked(id)
 }
-func (a *App) beginLocked(id string) (context.Context, error) {
+
+func (a *App) checkIdleLocked(id string) (*Session, error) {
 	s := a.sessions[id]
 	if s == nil {
 		return nil, errors.New("unknown session")
@@ -331,12 +353,16 @@ func (a *App) beginLocked(id string) (context.Context, error) {
 	if s.Busy {
 		return nil, errors.New("session busy")
 	}
+	return s, nil
+}
+
+func (a *App) startLocked(s *Session) context.Context {
 	a.preemptScheduleLocked()
 	ctx, cancel := context.WithCancel(context.Background())
-	a.running[id] = cancel
+	a.running[s.ID] = cancel
 	s.Busy = true
 	a.signal()
-	return ctx, nil
+	return ctx
 }
 func (a *App) end(id string) {
 	defer a.kickCollab()
@@ -349,9 +375,7 @@ func (a *App) end(id string) {
 	if s := a.sessions[id]; s != nil {
 		s.Busy = false
 	}
-	if e := a.persist(); e != nil {
-		fmt.Fprintln(os.Stderr, e)
-	}
+	a.persistTurnLocked()
 }
 func (a *App) cancel(id string) {
 	a.mu.Lock()
@@ -374,13 +398,46 @@ func (a *App) run(ctx context.Context, id, prompt string) error {
 		return e
 	}
 	a.emit(id, "user", prompt, nil)
+	return a.runTurn(ctx, s, prompt, false)
+}
+
+func (a *App) startPrompt(id, prompt string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s, err := a.idleSessionLocked(id)
+	if err != nil {
+		return err
+	}
+	// localTurn builds the request from the history before this prompt.
+	prior := clone(s)
+	before := *s
+	ev := Event{Kind: "user", Text: prompt, At: time.Now().Format(time.RFC3339Nano)}
+	s.Events = append(s.Events, ev)
+	s.Updated = ev.At
 	if s.Agent == "local" {
-		e = a.local(ctx, s, prompt)
+		s.Messages = append(s.Messages, Obj{"role": "user", "content": prompt})
+	}
+	if err := a.persist(); err != nil {
+		*s = before
+		return fmt.Errorf("保存失败，未发送：%w", err)
+	}
+	ctx := a.startLocked(s)
+	go func() {
+		defer a.end(id)
+		_ = a.runTurn(context.WithValue(ctx, guiPromptKey{}, true), prior, prompt, true)
+	}()
+	return nil
+}
+
+func (a *App) runTurn(ctx context.Context, s *Session, prompt string, stored bool) error {
+	var e error
+	if s.Agent == "local" {
+		e = a.localTurn(ctx, s, prompt, stored)
 	} else {
 		e = a.remote(ctx, s, prompt)
 	}
 	if e != nil {
-		a.emit(id, "error", e.Error(), nil)
+		a.emit(s.ID, "error", e.Error(), nil)
 	}
 	return e
 }

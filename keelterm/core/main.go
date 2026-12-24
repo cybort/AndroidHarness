@@ -281,10 +281,11 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 					}
 					list = append(list, Obj{"scheduleNotices": notices, "id": s.ID, "title": s.Title, "agent": s.Agent, "identityId": identity, "identityName": name, "workspaceId": ws, "updated": s.Updated, "busy": s.Busy})
 				}
+				pending := a.savePending
 				a.mu.Unlock()
 				sortSessionList(list)
 				c := a.config()
-				write(w, Obj{"sessions": list, "config": c, "skills": skills(c), "tools": append(toolDefs(c, "gui"), a.extraToolDefs(c)...), "dataDir": a.dir, "storage": a.db.kind(), "mcpUrl": origin + "/mcp", "permissions": a.permissionList(), "grants": a.grantList(), "sandboxAudit": a.auditList(), "executionBackends": a.backendStatus()})
+				write(w, Obj{"savePending": pending, "sessions": list, "config": c, "skills": skills(c), "tools": append(toolDefs(c, "gui"), a.extraToolDefs(c)...), "dataDir": a.dir, "storage": a.db.kind(), "mcpUrl": origin + "/mcp", "permissions": a.permissionList(), "grants": a.grantList(), "sandboxAudit": a.auditList(), "executionBackends": a.backendStatus()})
 			case "session":
 				s, e := a.get(r.URL.Query().Get("id"))
 				if e != nil {
@@ -468,12 +469,22 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 				fail(w, errors.New("empty prompt"))
 				return
 			}
-			ctx, e := a.begin(id)
-			if e != nil {
+			if e := a.startPrompt(id, prompt); e != nil {
 				fail(w, e)
 				return
 			}
-			go func() { defer a.end(id); _ = a.run(context.WithValue(ctx, guiPromptKey{}, true), id, prompt) }()
+			write(w, Obj{"ok": true})
+		case "retry-save":
+			a.mu.Lock()
+			var err error
+			if a.savePending {
+				err = a.persist()
+			}
+			a.mu.Unlock()
+			if err != nil {
+				fail(w, err)
+				return
+			}
 			write(w, Obj{"ok": true})
 		case "sandbox/probe":
 			write(w, Obj{"status": probeLinuxLaunch(r.Context())})

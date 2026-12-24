@@ -99,7 +99,11 @@ func (a *App) beginACPSession(id, owner string) (context.Context, error) {
 	if e := a.checkStoredSessionLocked(id); e != nil {
 		return nil, e
 	}
-	return a.beginLocked(id)
+	s, err := a.checkIdleLocked(id)
+	if err != nil {
+		return nil, err
+	}
+	return a.startLocked(s), nil
 }
 
 func (a *App) checkStoredSessionLocked(id string) error {
