@@ -190,7 +190,7 @@ func TestPTY(t *testing.T) {
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		term.mu.Lock()
-		out, done := string(term.output), term.done
+		out, done := string(term.output), !term.exitedAt.IsZero()
 		term.mu.Unlock()
 		if done {
 			if !strings.Contains(out, "27 91") || !strings.Contains(out, "KEEL_PTY_OK") {
