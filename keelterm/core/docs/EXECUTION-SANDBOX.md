@@ -32,3 +32,56 @@
 
 ## 后续路线图
 统一权限模型、动态授权、独立 reviewer、跨平台强制执行及验收门槛见 [PERMISSION-ROADMAP.md](PERMISSION-ROADMAP.md)。该文档补充本设计的实施顺序与审批约束。
+
+## Local programmatic tool calling
+
+Enable `sandbox.programmaticToolCalling` in Sandbox settings (default off).
+Select `run_program` in the GUI or let the local model call it. The following
+program reads a log once and creates a report with matching lines. Enable
+file tools and use a workspace with a supported file broker.
+
+```json
+{
+  "steps": [
+    {"tool":"workspace_read", "args":{"path":"build.log"}, "contains":"ERROR"},
+    {"tool":"workspace_create", "args":{"path":"errors.txt"}, "from":{"content":1}}
+  ]
+}
+```
+
+For a command pipeline, register two isolated tools, for example a WASI
+tool named `list_targets` that prints one target per line and a linux-bwrap
+tool named `inspect_target` accepting a string argument named `target`.
+
+```json
+{
+  "steps": [
+    {"tool":"list_targets", "contains":"release-"},
+    {"tool":"inspect_target", "from":{"target":1}, "each":"target", "contains":"FAIL"}
+  ]
+}
+```
+
+- `args` supplies literals. `from` copies a previous result verbatim into a
+  string argument using 1-based step numbers. Dynamic values cannot select
+  tools. Treat outputs as untrusted input, especially command options.
+- `each` iterates over nonempty LF or CRLF lines of one reference. An empty
+  list makes zero calls. Results join with LF. `contains` filters output
+  lines by a case-sensitive literal before the next step.
+- Only the final result becomes a tool reply. The program itself is visible
+  in the conversation. Approvals can display resolved arguments. Each child
+  has a separate redacted audit entry and must be permitted for the originating
+  session and channel. Model calls still require AllowModel for registered tools.
+- The interpreter has no host I/O instructions. It can call platform_info,
+  file and HTTPS brokers, WASI and linux-bwrap through their existing policies.
+  Native commands, MCP, collaboration and recursion are excluded. Each command
+  gets its own isolation boundary. There is no shared shell or temporary filesystem.
+- Limits are 32 KiB of compact JSON, 16 steps and 16 calls total, three minutes
+  including approvals, 128 KiB per expanded argument object, 256 KiB cumulative
+  raw output and 64 KiB final output. Errors stop execution. Previously completed
+  writes persist. Inspect the audit and workspace before retrying.
+
+[Copilot's design](https://github.blog/changelog/2026-12-10-programmatic-tool-calling-in-github-copilot/)
+runs restricted JavaScript. KeelTerm uses a bounded JSON interpreter to keep the
+Go core dependency-free for orchestration. JavaScript programs cannot be pasted
+directly into this tool.
