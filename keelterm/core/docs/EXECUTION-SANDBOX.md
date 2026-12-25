@@ -32,3 +32,96 @@
 
 ## 后续路线图
 统一权限模型、动态授权、独立 reviewer、跨平台强制执行及验收门槛见 [PERMISSION-ROADMAP.md](PERMISSION-ROADMAP.md)。该文档补充本设计的实施顺序与审批约束。
+
+## Local programmatic tool calling
+
+Enable `sandbox.programmaticToolCalling` in Sandbox settings (default off).
+Select `run_program` in the GUI or let the local model call it. The following
+program reads a log once and creates a report with matching lines. Enable
+file tools and use a workspace with a supported file broker.
+
+```json
+{
+  "steps": [
+    {"tool":"workspace_read", "args":{"path":"build.log"}, "contains":"ERROR"},
+    {"tool":"workspace_create", "args":{"path":"errors.txt"}, "from":{"content":1}}
+  ]
+}
+```
+
+For a command pipeline, register two isolated tools, for example a WASI
+tool named `list_targets` that prints one target per line and a linux-bwrap
+tool named `inspect_target` accepting a string argument named `target`.
+
+```json
+{
+  "steps": [
+    {"tool":"list_targets", "contains":"release-"},
+    {"tool":"inspect_target", "from":{"target":1}, "each":"target", "contains":"FAIL"}
+  ]
+}
+```
+
+- `args` supplies literals. `from` copies a previous result verbatim into a
+  string argument using 1-based step numbers. Dynamic values cannot select
+  tools. Treat outputs as untrusted input, especially command options.
+- `each` iterates over nonempty LF or CRLF lines of one reference. An empty
+  list makes zero calls. Results join with LF. `contains` filters output
+  lines by a case-sensitive literal before the next step.
+- Only the final result becomes a tool reply. The program itself is visible
+  in the conversation. Approvals can display resolved arguments. Each child
+  has a separate redacted audit entry and must be permitted for the originating
+  session and channel. Model calls still require AllowModel for registered tools.
+- The interpreter has no host I/O instructions. It can call platform_info,
+  file and HTTPS brokers, WASI and linux-bwrap through their existing policies.
+  Registered native tools require trustedNative and run directly on the host.
+  MCP, collaboration and recursion are excluded. Each command runs in its own
+  process or WASI instance. There is no shared shell state.
+- Limits are 32 KiB of compact JSON, 16 steps and 16 calls total, three minutes
+  including approvals, 128 KiB per expanded argument object, 256 KiB cumulative
+  raw output and 64 KiB final output. Errors stop execution. Previously completed
+  writes persist. Inspect the audit and workspace before retrying.
+
+[Copilot's design](https://github.blog/changelog/2026-12-10-programmatic-tool-calling-in-github-copilot/)
+runs restricted JavaScript. KeelTerm uses a bounded JSON interpreter to keep the
+Go core dependency-free for orchestration. JavaScript programs cannot be pasted
+directly into this tool.
+
+### Native command chains
+
+Enable both `sandbox.programmaticToolCalling` and `sandbox.trustedNative`.
+Existing enabled native registrations are eligible, including tools with
+an omitted backend. The model needs `allowModel` on every registered step.
+The GUI uses GUI permissions. Identity restrictions apply to both the program
+and its children. Native tools have host access, including the session's
+working directory. They may share files, but changes to cwd and environment
+do not propagate between processes.
+
+For example, on Linux register these two entries in `tools` after checking
+the executable paths. The first prints a literal string and the second
+counts its characters using a separate argv entry.
+
+```json
+[
+  {"name":"literal","backend":"native","command":"/usr/bin/printf",
+   "args":["%s","{{text}}"],"enabled":true,"allowModel":true,
+   "inputSchema":{"type":"object","required":["text"],"properties":{"text":{"type":"string"}}}},
+  {"name":"length","backend":"native","command":"/usr/bin/expr",
+   "args":["length","{{text}}"],"enabled":true,"allowModel":true,
+   "inputSchema":{"type":"object","required":["text"],"properties":{"text":{"type":"string"}}}}
+]
+```
+
+Call `run_program` with the following arguments to get `8` and a newline.
+
+```json
+{"steps":[
+  {"tool":"literal","args":{"text":"KeelTerm"}},
+  {"tool":"length","from":{"text":1}}
+]}
+```
+
+Native and bubblewrap commands supply stdout only in a program. Trailing
+newlines are preserved. A nonzero exit stops the chain. Use fixed executables
+and separate argument slots. Never interpolate untrusted results into shell
+source or interpreter code. Existing shellAllow checks still apply.
