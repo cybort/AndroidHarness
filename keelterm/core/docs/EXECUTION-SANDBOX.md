@@ -74,8 +74,9 @@ tool named `inspect_target` accepting a string argument named `target`.
   session and channel. Model calls still require AllowModel for registered tools.
 - The interpreter has no host I/O instructions. It can call platform_info,
   file and HTTPS brokers, WASI and linux-bwrap through their existing policies.
-  Native commands, MCP, collaboration and recursion are excluded. Each command
-  gets its own isolation boundary. There is no shared shell or temporary filesystem.
+  Registered native tools require trustedNative and run directly on the host.
+  MCP, collaboration and recursion are excluded. Each command runs in its own
+  process or WASI instance. There is no shared shell state.
 - Limits are 32 KiB of compact JSON, 16 steps and 16 calls total, three minutes
   including approvals, 128 KiB per expanded argument object, 256 KiB cumulative
   raw output and 64 KiB final output. Errors stop execution. Previously completed
@@ -85,3 +86,42 @@ tool named `inspect_target` accepting a string argument named `target`.
 runs restricted JavaScript. KeelTerm uses a bounded JSON interpreter to keep the
 Go core dependency-free for orchestration. JavaScript programs cannot be pasted
 directly into this tool.
+
+### Native command chains
+
+Enable both `sandbox.programmaticToolCalling` and `sandbox.trustedNative`.
+Existing enabled native registrations are eligible, including tools with
+an omitted backend. The model needs `allowModel` on every registered step.
+The GUI uses GUI permissions. Identity restrictions apply to both the program
+and its children. Native tools have host access, including the session's
+working directory. They may share files, but changes to cwd and environment
+do not propagate between processes.
+
+For example, on Linux register these two entries in `tools` after checking
+the executable paths. The first prints a literal string and the second
+counts its characters using a separate argv entry.
+
+```json
+[
+  {"name":"literal","backend":"native","command":"/usr/bin/printf",
+   "args":["%s","{{text}}"],"enabled":true,"allowModel":true,
+   "inputSchema":{"type":"object","required":["text"],"properties":{"text":{"type":"string"}}}},
+  {"name":"length","backend":"native","command":"/usr/bin/expr",
+   "args":["length","{{text}}"],"enabled":true,"allowModel":true,
+   "inputSchema":{"type":"object","required":["text"],"properties":{"text":{"type":"string"}}}}
+]
+```
+
+Call `run_program` with the following arguments to get `8` and a newline.
+
+```json
+{"steps":[
+  {"tool":"literal","args":{"text":"KeelTerm"}},
+  {"tool":"length","from":{"text":1}}
+]}
+```
+
+Native and bubblewrap commands supply stdout only in a program. Trailing
+newlines are preserved. A nonzero exit stops the chain. Use fixed executables
+and separate argument slots. Never interpolate untrusted results into shell
+source or interpreter code. Existing shellAllow checks still apply.

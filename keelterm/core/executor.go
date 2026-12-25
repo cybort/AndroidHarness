@@ -89,7 +89,7 @@ func runCappedCommand(ctx context.Context, cmd *exec.Cmd) (string, error) {
 	cmd.Stderr = errout
 	err := cmd.Run()
 	v := out.String()
-	if errout.b.Len() > 0 {
+	if errout.b.Len() > 0 && ctx.Value(programStdoutKey{}) != true {
 		v += "\n[stderr]\n" + errout.String()
 	}
 	if ctx.Err() != nil {

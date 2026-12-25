@@ -20,7 +20,7 @@ func programDefinition() Obj {
 		"each":     Obj{"type": "string", "description": "One key in from to iterate over nonempty lines, joining results with newline"},
 		"contains": Obj{"type": "string", "description": "Keep only output lines containing this literal substring"},
 	}}
-	return Obj{"name": programTool, "description": "Chain up to 16 sandboxed calls locally. Only the last output is returned. Stops on error without rollback. Use platform_info, workspace_read/create, sandbox_https_get or registered wazero/linux-bwrap tools. Example: [{\"tool\":\"workspace_read\",\"args\":{\"path\":\"log.txt\"},\"contains\":\"ERROR\"},{\"tool\":\"workspace_create\",\"args\":{\"path\":\"errors.txt\"},\"from\":{\"content\":1}}] in steps.",
+	return Obj{"name": programTool, "description": "Chain up to 16 calls locally. Only the last output is returned. Stops on error without rollback. Use platform_info, workspace_read/create, sandbox_https_get or registered wazero/linux-bwrap tools or trusted native commands (host access when enabled, stdout only). Example: [{\"tool\":\"workspace_read\",\"args\":{\"path\":\"log.txt\"},\"contains\":\"ERROR\"},{\"tool\":\"workspace_create\",\"args\":{\"path\":\"errors.txt\"},\"from\":{\"content\":1}}] in steps.",
 		"inputSchema": Obj{"type": "object", "required": []any{"steps"}, "additionalProperties": false, "properties": Obj{"steps": Obj{"type": "array", "minItems": 1, "maxItems": programLimit, "items": step}}}}
 }
 
@@ -45,7 +45,7 @@ func compileProgram(args Obj, schemas map[string]Obj) ([]programStep, error) {
 		p := programStep{tool: str(d["tool"]), args: clone(obj(d["args"])), from: map[string]int{}, each: str(d["each"]), contains: str(d["contains"])}
 		schema, ok := schemas[p.tool]
 		if !ok || p.tool == programTool {
-			return nil, fmt.Errorf("step %d: unavailable sandbox tool", i+1)
+			return nil, fmt.Errorf("step %d: unavailable program tool", i+1)
 		}
 		for k, val := range d {
 			valid := false
@@ -150,6 +150,9 @@ func executeProgram(ctx context.Context, plan []programStep, call func(string, O
 	return result, ctx.Err()
 }
 
+// Program commands pass stdout as data. Keep diagnostic text out of arguments.
+type programStdoutKey struct{}
+
 func (a *App) runProgram(parent context.Context, s *Session, c Config, args Obj, channel string) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, 3*time.Minute)
 	defer cancel()
@@ -157,8 +160,13 @@ func (a *App) runProgram(parent context.Context, s *Session, c Config, args Obj,
 	schemas := map[string]Obj{}
 	for _, d := range append(toolDefs(c, channel), a.extraToolDefs(c)...) {
 		name := str(d["name"])
-		switch toolBackend(c, name) {
-		case "builtin", "capability-broker", "linux-bwrap", "wazero":
+		backend := toolBackend(c, name)
+		// GUI discovery also returns tools marked unavailable.
+		if backend == "native" && !c.Sandbox.TrustedNative || d["available"] == false {
+			continue
+		}
+		switch backend {
+		case "builtin", "capability-broker", "linux-bwrap", "wazero", "native":
 			if sessionToolAllowed(c, s, name) {
 				schemas[name] = obj(d["inputSchema"])
 			}
@@ -195,6 +203,7 @@ func (a *App) runProgram(parent context.Context, s *Session, c Config, args Obj,
 				e = guard()
 			}
 			if e == nil {
+				child = context.WithValue(child, programStdoutKey{}, true)
 				out, e = execTool(child, c, name, input, s.Cwd, channel)
 			}
 		}

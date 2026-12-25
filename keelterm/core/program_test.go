@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -72,7 +73,7 @@ func TestProgramPolicy(t *testing.T) {
 		t.Fatal("enabled by default")
 	}
 	c.Sandbox.ProgrammaticToolCalling = true
-	c.Sandbox.TrustedNative = true
+	c.Sandbox.TrustedNative = false
 	c.Tools = []Tool{{Name: "host", Command: "echo", Enabled: true, AllowModel: true, Schema: Obj{"type": "object"}}}
 	if e = a.saveConfig(c); e != nil {
 		t.Fatal(e)
@@ -192,5 +193,77 @@ func TestProgramSingleModelReply(t *testing.T) {
 	}
 	if log := a.auditList(); len(log) != 3 || log[2].Tool != programTool || log[2].Decision != "completed" {
 		t.Fatal(log)
+	}
+}
+
+// Reuse the test executable so native integration also runs without a POSIX shell.
+func TestProgramNativeChild(t *testing.T) {
+	if len(os.Args) < 3 || os.Args[len(os.Args)-3] != "--" {
+		return
+	}
+	mode, value := os.Args[len(os.Args)-2], os.Args[len(os.Args)-1]
+	fmt.Fprintln(os.Stderr, "diagnostic")
+	if mode == "fail" {
+		os.Exit(7)
+	}
+	fmt.Printf("%s[%s]", mode, value)
+	os.Exit(0)
+}
+
+func TestProgramNative(t *testing.T) {
+	a := appTest(t)
+	s, e := a.create(a.dir, "local", "native", nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	exe, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	tool := func(name string) Tool {
+		return Tool{Name: name, Backend: "native", Command: exe, Args: []string{"-test.run=^TestProgramNativeChild$", "--", name, "{{value}}"}, Enabled: true, AllowModel: true, Schema: Obj{"type": "object", "properties": Obj{"value": Obj{"type": "string"}}, "required": []any{"value"}}}
+	}
+	c := a.config()
+	c.Sandbox.ProgrammaticToolCalling = true
+	c.Sandbox.TrustedNative = false
+	c.Tools = []Tool{tool("first"), tool("second"), tool("fail")}
+	save := func() {
+		t.Helper()
+		if e := a.saveConfig(c); e != nil {
+			t.Fatal(e)
+		}
+		c = a.config()
+	}
+	save()
+	first := Obj{"tool": "first", "args": Obj{"value": "a b; $(literal)"}}
+	second := Obj{"tool": "second", "from": Obj{"value": float64(1)}}
+	args := Obj{"steps": []any{first, second}}
+	run := func(channel string) (string, error) {
+		return a.invokeSandbox(context.Background(), s, c, programTool, args, channel)
+	}
+	for _, ch := range []string{"model", "gui"} {
+		if _, e := run(ch); e == nil || len(a.auditList()) != 0 {
+			t.Fatal("global switch bypass", ch, e)
+		}
+	}
+	c.Sandbox.TrustedNative = true
+	c.Tools[1].AllowModel = false
+	save()
+	if _, e := run("model"); e == nil || len(a.auditList()) != 0 {
+		t.Fatal("later tool not checked before execution")
+	}
+	c.Tools[1].AllowModel = true
+	save()
+	for _, ch := range []string{"model", "gui"} {
+		if got, e := run(ch); e != nil || got != "second[first[a b; $(literal)]]" {
+			t.Fatal(ch, got, e)
+		}
+	}
+	if log := a.auditList(); len(log) != 4 || log[0].Backend != "native" || log[3].Channel != "gui" {
+		t.Fatal(log)
+	}
+	first["tool"] = "fail"
+	if got, e := run("model"); e == nil || got != "" || len(a.auditList()) != 5 {
+		t.Fatal("expected stop on nonzero exit", got, e)
 	}
 }
