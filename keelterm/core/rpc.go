@@ -213,6 +213,13 @@ func startPeerMode(agent Agent, cwd string, update func(Obj), permission func(Ob
 				}
 			}
 		})
+		// Loss of the visual MCP output pipe means the trusted child's
+		// transport is unusable. Kill its group while the leader is still
+		// unreaped (POSIX may recycle a numeric process-group ID afterward),
+		// including descendants that closed or redirected their stdout.
+		if p.visualClose != nil {
+			p.close()
+		}
 		_ = cmd.Wait()
 		if p.visualReap != nil {
 			p.visualReap()

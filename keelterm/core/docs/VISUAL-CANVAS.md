@@ -126,9 +126,13 @@ an existing model-owned child. For HTTP servers, releasing the local reference
 does not revoke a separately controlled remote server; use its own controls.
 
 POSIX visual MCP processes have an isolated process group; Windows uses a
-kill-on-close Job Object. KeelTerm closes the child's stdin and terminates
-the owned group/job, preventing a local OCR subprocess from retaining the
-share. No failed/stale tools are automatically replayed. An authenticated
+kill-on-close Job Object (assignment must succeed before admitting MCP
+requests). KeelTerm closes the child's stdin and terminates the owned
+group/job on release and transport EOF before reaping the leader, including
+descendants with redirected output. A misbehaving descendant keeping the
+MCP stdout open can delay EOF; explicit release, transport failure and idle
+expiry still terminate the group. The Windows implementation is
+cross-compiled, not verified on a Windows browser/device. No failed/stale tools are automatically replayed. An authenticated
 operator can always stop the session, release the canvas, or use the browser's
 own revoke control. A snapshot already sent to the configured endpoint
 cannot be withdrawn.
