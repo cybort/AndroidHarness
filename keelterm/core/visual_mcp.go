@@ -15,6 +15,7 @@ const visualMCPIdleTTL = 10 * time.Minute
 const visualMCPMax = 4
 
 type visualMCPLease struct {
+	retain         bool      // ownership and retention eligibility are separate
 	lastUsed       time.Time // last completed actual authorized MCP call
 	inTool         bool
 	scope          toolContext
@@ -99,6 +100,59 @@ func (a *App) armVisualMCPIdleLocked(key visualKey, l *visualMCPLease) {
 	})
 }
 
+func (a *App) pruneVisualMCPLocked() {
+	for k, l := range a.visualMCP {
+		if l.client != nil && (!l.client.visualAlive() || a.visualMCPExpiredLocked(l)) {
+			a.closeVisualMCPLocked(k)
+		}
+	}
+}
+func (a *App) reserveVisualMCPLocked(key visualKey, scope toolContext, m MCPConfig, retain bool) (*visualMCPLease, error) {
+	for k := range a.visualMCP {
+		if k.server == key.server {
+			return nil, errors.New("visual MCP server is owned by another session or operator; release it or wait for idle expiry")
+		}
+	}
+	if len(a.visualMCP) >= visualMCPMax {
+		return nil, errors.New("too many visual MCP clients; release an idle browser share")
+	}
+	if a.visualMCP == nil {
+		a.visualMCP = make(map[visualKey]*visualMCPLease)
+	}
+	l := &visualMCPLease{scope: scope, config: m, active: true, retain: retain}
+	a.visualMCP[key] = l
+	return l, nil
+}
+
+func (a *App) reserveGUIVisualMCP(m MCPConfig) (visualKey, *visualMCPLease, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	live := false
+	for _, c := range a.cfg.MCPServers {
+		if reflect.DeepEqual(c, m) && c.Enabled && mcpPolicyAllowed(a.cfg, c) {
+			live = true
+			break
+		}
+	}
+	if !live {
+		return visualKey{}, nil, errors.New("visual MCP configuration changed")
+	}
+	a.pruneVisualMCPLocked()
+	key := visualKey{"gui:" + uid(), m.Name}
+	l, e := a.reserveVisualMCPLocked(key, toolContext{}, m, false)
+	return key, l, e
+}
+func (a *App) attachGUIVisualMCP(key visualKey, l *visualMCPLease, m *MCPClient) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.visualMCP[key] != l {
+		m.close()
+		return errors.New("visual MCP operator reservation revoked")
+	}
+	l.client = m
+	return nil
+}
+
 // Acquire an existing exclusively session-owned process or reserve the slot
 // before launch. Recheck policy after asynchronous initialization, because
 // a concurrent revoke/cancel may have removed the reservation.
@@ -114,17 +168,14 @@ func (a *App) acquireVisualMCP(ctx context.Context, s *Session, c Config, m MCPC
 		a.mu.Unlock()
 		return nil, nil, ctx.Err()
 	}
-	for k, l := range a.visualMCP {
-		if l.client != nil && (!l.client.visualAlive() || a.visualMCPExpiredLocked(l)) {
-			a.closeVisualMCPLocked(k)
-		}
-	}
+	a.pruneVisualMCPLocked()
+	retain := visualMCPRequested(c, s, m)
 	if old := a.visualMCP[key]; old != nil {
 		if old.active {
 			a.mu.Unlock()
 			return nil, nil, errors.New("visual MCP client already in use by this session")
 		}
-		if reflect.DeepEqual(old.scope, scope) && reflect.DeepEqual(old.config, m) && old.client.visualAlive() {
+		if retain && old.retain && reflect.DeepEqual(old.scope, scope) && reflect.DeepEqual(old.config, m) && old.client.visualAlive() {
 			// Discovery/model-only turns do not pause or renew idle time.
 			old.active = true
 			cl := old.client
@@ -133,21 +184,11 @@ func (a *App) acquireVisualMCP(ctx context.Context, s *Session, c Config, m MCPC
 		}
 		a.closeVisualMCPLocked(key)
 	}
-	for k := range a.visualMCP {
-		if k.server == m.Name {
-			a.mu.Unlock()
-			return nil, nil, errors.New("visual MCP server is owned by another session; release it or wait for idle expiry")
-		}
-	}
-	if len(a.visualMCP) >= visualMCPMax {
+	lease, e := a.reserveVisualMCPLocked(key, scope, m, retain)
+	if e != nil {
 		a.mu.Unlock()
-		return nil, nil, errors.New("too many session-owned visual MCP clients; release an idle browser share")
+		return nil, nil, e
 	}
-	if a.visualMCP == nil {
-		a.visualMCP = make(map[visualKey]*visualMCPLease)
-	}
-	lease := &visualMCPLease{scope: scope, config: m, active: true}
-	a.visualMCP[key] = lease
 	a.mu.Unlock()
 	cl, e := newMCP(ctx, m, s.Cwd)
 	a.mu.Lock()
@@ -242,7 +283,7 @@ func (a *App) callOwnedMCPText(ctx context.Context, sid string, t importedTool, 
 // A negotiated lease must still advertise canvas protocol on each tool-list
 // discovery. Legacy or changed peers are closed, not silently retained.
 func (a *App) requireVisualMCPCapability(sid, server string, lease *visualMCPLease, defs []Obj) error {
-	if lease == nil {
+	if lease == nil || !lease.retain {
 		return nil
 	}
 	for _, d := range defs {
@@ -261,7 +302,7 @@ func (a *App) finishVisualMCP(scope toolContext, success bool) {
 		if k.session != scope.SessionID || !reflect.DeepEqual(l.scope, scope) {
 			continue
 		}
-		if !success || l.lastUsed.IsZero() || !l.client.visualAlive() || a.validateToolContextLocked(scope) != nil || a.visualMCPExpiredLocked(l) {
+		if !success || !l.retain || l.lastUsed.IsZero() || !l.client.visualAlive() || a.validateToolContextLocked(scope) != nil || a.visualMCPExpiredLocked(l) {
 			a.closeVisualMCPLocked(k)
 			continue
 		}
@@ -307,6 +348,11 @@ func (a *App) visualSessionServers(sid string) []string {
 			names[k.server] = true
 		}
 	}
+	for k := range a.visualPending {
+		if k.session == sid {
+			names[k.server] = true
+		}
+	}
 	for k, v := range a.visualFrames {
 		if k.session == sid && time.Now().Before(v.expiry) {
 			names[k.server] = true
@@ -332,6 +378,9 @@ func (a *App) releaseVisualSession(sid string) error {
 		had = had || k.session == sid
 	}
 	for k := range a.visualFrames {
+		had = had || k.session == sid
+	}
+	for k := range a.visualPending {
 		had = had || k.session == sid
 	}
 	if had {

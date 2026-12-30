@@ -32,6 +32,8 @@ const (
 var visualLabel = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 var visualUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
+type visualCaptureTicket struct{ id string }
+
 type visualKey struct{ session, server string }
 type visualFrame struct {
 	id, view, digest         string
@@ -355,6 +357,11 @@ func (a *App) dropVisualLocked(key visualKey) {
 }
 
 func (a *App) clearVisualSessionLocked(sid string) {
+	for k := range a.visualPending {
+		if sid == "" || k.session == sid {
+			delete(a.visualPending, k)
+		}
+	}
 	for k := range a.visualFrames {
 		if sid == "" || k.session == sid {
 			a.dropVisualLocked(k)
@@ -425,7 +432,45 @@ func (a *App) clearVisual(key visualKey) {
 	a.dropVisualLocked(key)
 }
 
-func (a *App) acceptVisual(ctx context.Context, scope toolContext, key visualKey, epoch uint64, old, next *visualFrame) error {
+func (a *App) beginVisualCapture(ctx context.Context, scope toolContext, key visualKey) (*visualCaptureTicket, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := a.validateToolContextLocked(scope); err != nil {
+		return nil, err
+	}
+	if a.visualPending[key] != nil {
+		return nil, errors.New("visual capture already in progress")
+	}
+	if a.visualPending == nil {
+		a.visualPending = make(map[visualKey]*visualCaptureTicket)
+	}
+	t := &visualCaptureTicket{uid()}
+	a.visualPending[key] = t
+	return t, nil
+}
+func (a *App) finishVisualCapture(key visualKey, t *visualCaptureTicket) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.visualPending[key] == t {
+		delete(a.visualPending, key)
+	}
+}
+func (a *App) guardVisualCapture(ctx context.Context, key visualKey, t *visualCaptureTicket) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if a.visualPending[key] != t {
+		return errors.New("visual capture released")
+	}
+	return nil
+}
+
+func (a *App) acceptVisual(ctx context.Context, scope toolContext, key visualKey, epoch uint64, old, next *visualFrame, tickets ...*visualCaptureTicket) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -433,6 +478,9 @@ func (a *App) acceptVisual(ctx context.Context, scope toolContext, key visualKey
 	}
 	if err := a.validateToolContextLocked(scope); err != nil {
 		return err
+	}
+	if len(tickets) > 0 && a.visualPending[key] != tickets[0] {
+		return errors.New("visual capture released before commit")
 	}
 	if a.visualOps[key.server] != 0 || a.visualEpoch[key.server] != epoch || a.visualFrames[key] != old {
 		return errors.New("visual reference expired or changed during capture")
@@ -490,6 +538,11 @@ func (a *App) callVisual(ctx context.Context, scope toolContext, t importedTool,
 		return "", nil, errors.New("configured visualCanvas needs TabBridge canvas_protocol=1 support; upgrade TabBridge or disable visualCanvas")
 	}
 	key := visualKey{scope.SessionID, t.client.cfg.Name}
+	ticket, err := a.beginVisualCapture(ctx, scope, key)
+	if err != nil {
+		return "", nil, err
+	}
+	defer a.finishVisualCapture(key, ticket)
 	failed := true
 	defer func() {
 		if failed {
@@ -515,6 +568,9 @@ func (a *App) callVisual(ctx context.Context, scope toolContext, t importedTool,
 	if ref != nil {
 		params["base"] = ref.id
 	}
+	if err = a.guardVisualCapture(ctx, key, ticket); err != nil {
+		return "", nil, err
+	}
 	result, err := a.callOwnedVisualMCP(ctx, key, t, params)
 	if err != nil {
 		a.visualMCPCallFailure(key, t.client, err)
@@ -529,7 +585,7 @@ func (a *App) callVisual(ctx context.Context, scope toolContext, t importedTool,
 		return "", nil, err
 	}
 	next.token, next.dataURL = uid(), imageURL
-	if err := a.acceptVisual(ctx, scope, key, epoch, ref, next); err != nil {
+	if err := a.acceptVisual(ctx, scope, key, epoch, ref, next, ticket); err != nil {
 		return "", nil, err
 	}
 	out, _ := json.Marshal(summary)

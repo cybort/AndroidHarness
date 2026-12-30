@@ -32,17 +32,18 @@ type MCPConfig struct {
 	Tools        []string `json:"tools"`
 }
 type MCPClient struct {
-	cfg              MCPConfig
-	peer             *Peer
-	http             *http.Client
-	version, session string
-	seq              atomic.Int64
-	closed           atomic.Bool
-	modern           bool
-	cwd              string
-	capabilities     Obj
-	toolHeadersMu    sync.RWMutex
-	toolHeaders      map[string][]mcpHeaderParam
+	cfg                                  MCPConfig
+	peer                                 *Peer
+	http                                 *http.Client
+	version, session                     string
+	seq                                  atomic.Int64
+	closed                               atomic.Bool
+	visualListTimeout, visualCallTimeout time.Duration // optional internal test seams
+	modern                               bool
+	cwd                                  string
+	capabilities                         Obj
+	toolHeadersMu                        sync.RWMutex
+	toolHeaders                          map[string][]mcpHeaderParam
 }
 
 func validateMCP(c Config) error {
@@ -69,6 +70,11 @@ func validateMCP(c Config) error {
 	return nil
 }
 func newMCP(ctx context.Context, c MCPConfig, cwd string) (*MCPClient, error) {
+	if c.VisualCanvas && c.Transport == "stdio" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+	}
 	m := &MCPClient{cfg: c, cwd: cwd, http: &http.Client{Timeout: 120 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	if c.Transport == "stdio" {
 		p, e := startPeerMode(Agent{Name: c.Name, Command: c.Command, Args: c.Args}, cwd, func(Obj) {}, func(Obj) Obj { return Obj{"outcome": Obj{"outcome": "cancelled"}} }, c.VisualCanvas)
@@ -157,6 +163,15 @@ func (m *MCPClient) legacyProbeError(err error) bool {
 }
 
 func (m *MCPClient) call(ctx context.Context, method string, params Obj) (Obj, error) {
+	if m.peer != nil && m.cfg.VisualCanvas && method == "tools/call" {
+		timeout := m.visualCallTimeout
+		if timeout <= 0 {
+			timeout = 120 * time.Second
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -204,7 +219,7 @@ func (m *MCPClient) checkResult(r Obj, e error) (Obj, error) {
 }
 func (m *MCPClient) notify(ctx context.Context, method string, params Obj) error {
 	if m.peer != nil {
-		return m.peer.wire.send(RPC{Version: "2.0", Method: method, Params: params})
+		return m.peer.sendRequest(ctx, RPC{Version: "2.0", Method: method, Params: params})
 	}
 	_, e := m.request(ctx, "POST", RPC{Version: "2.0", Method: method, Params: params})
 	return e
@@ -327,6 +342,15 @@ func (m *MCPClient) close() {
 	}
 }
 func (m *MCPClient) list(ctx context.Context, method, key string) ([]Obj, error) {
+	if m.peer != nil && m.cfg.VisualCanvas {
+		timeout := m.visualListTimeout
+		if timeout <= 0 {
+			timeout = 15 * time.Second
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	out := []Obj{}
 	cursor := ""
 	for i := 0; i < 32; i++ {
@@ -403,7 +427,7 @@ func (a *App) importMCP(ctx context.Context, s *Session, c Config) (map[string]i
 		var cl *MCPClient
 		var lease *visualMCPLease
 		var e error
-		if visualMCPRequested(c, s, m) {
+		if m.VisualCanvas && m.Transport == "stdio" {
 			cl, lease, e = a.acquireVisualMCP(ctx, s, c, m)
 		} else {
 			cl, e = newMCP(ctx, m, s.Cwd)
@@ -554,25 +578,25 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (result Obj, err error) {
 			}
 		}()
 	}
+	var guiKey visualKey
+	var guiLease *visualMCPLease
 	if found.VisualCanvas && found.Transport == "stdio" {
-		a.mu.Lock()
-		owned := false
-		for k := range a.visualMCP {
-			if k.server == found.Name {
-				owned = true
-				break
-			}
+		guiKey, guiLease, err = a.reserveGUIVisualMCP(*found)
+		if err != nil {
+			return nil, err
 		}
-		a.mu.Unlock()
-		if owned {
-			return nil, errors.New("visual MCP server is owned by a local model session; release the browser from that session or cancel it first")
-		}
+		defer a.closeVisualMCP(guiKey)
 	}
 	m, e := newMCP(ctx, *found, cwd)
 	if e != nil {
 		return nil, e
 	}
 	defer m.close()
+	if guiLease != nil {
+		if e = a.attachGUIVisualMCP(guiKey, guiLease, m); e != nil {
+			return nil, e
+		}
+	}
 	op := str(p["operation"])
 	switch op {
 	case "inspect":

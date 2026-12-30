@@ -228,6 +228,27 @@ func startPeerMode(agent Agent, cwd string, update func(Obj), permission func(Ob
 	}()
 	return p, nil
 }
+func (p *Peer) sendRequest(ctx context.Context, q RPC) error {
+	if p.visualClose == nil {
+		return p.wire.send(q)
+	}
+	if e := ctx.Err(); e != nil {
+		p.close()
+		return e
+	}
+	sent := make(chan error, 1)
+	go func() { sent <- p.wire.send(q) }()
+	select {
+	case e := <-sent:
+		return e
+	case <-p.done:
+		return errors.New("MCP process exited")
+	case <-ctx.Done():
+		p.close()
+		return ctx.Err()
+	}
+}
+
 func (p *Peer) call(ctx context.Context, m string, params Obj) (Obj, error) {
 	return p.callCapturing(ctx, m, params, nil)
 }
@@ -247,11 +268,14 @@ func (p *Peer) callCapturing(ctx context.Context, m string, params Obj, capture 
 	}
 	p.mu.Unlock()
 	defer func() { p.mu.Lock(); delete(p.pending, string(id)); p.mu.Unlock() }()
-	if e := p.wire.send(RPC{Version: "2.0", ID: id, Method: m, Params: params}); e != nil {
+	if e := p.sendRequest(ctx, RPC{Version: "2.0", ID: id, Method: m, Params: params}); e != nil {
 		return nil, e
 	}
 	select {
 	case <-ctx.Done():
+		if p.visualClose != nil && m != "server/discover" {
+			p.close()
+		}
 		return nil, ctx.Err()
 	case <-p.done:
 		return nil, errors.New("ACP process exited")
@@ -268,13 +292,14 @@ func (p *Peer) close() {
 		return
 	}
 	p.visualCloseOnce.Do(func() {
-		_ = p.stdin.Close()
+		// Terminate the group/job before closing the write pipe so a
+		// blocked write cannot prevent cleanup of an inherited read end.
 		select {
 		case <-p.done:
-			return
 		default:
 			p.visualClose()
 		}
+		_ = p.stdin.Close()
 	})
 }
 func (a *App) remote(ctx context.Context, s *Session, prompt string) error {

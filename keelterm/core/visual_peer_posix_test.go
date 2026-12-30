@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -84,4 +86,28 @@ with open(sys.argv[1],"w") as f: f.write(str(p.pid))
 		}
 	}
 	t.Fatal("redirected child survived natural visual MCP parent exit")
+}
+
+func TestVisualPeerBlockedWriteTimeout(t *testing.T) {
+	python, e := exec.LookPath("python3")
+	if e != nil {
+		t.Skip("Python unavailable")
+	}
+	p, e := startPeerMode(Agent{Name: "visual-blocked", Command: python, Args: []string{"-c", "import time;time.sleep(30)"}}, t.TempDir(), func(Obj) {}, func(Obj) Obj { return nil }, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer p.close()
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	e = p.sendRequest(ctx, RPC{Version: "2.0", Method: "tools/call", Params: Obj{"large": strings.Repeat("x", 1<<20)}})
+	if !errors.Is(e, context.DeadlineExceeded) || time.Since(started) > 2*time.Second {
+		t.Fatal("blocked visual pipe write was not bounded", e)
+	}
+	select {
+	case <-p.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocked writer process survived timeout")
+	}
 }

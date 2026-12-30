@@ -463,3 +463,84 @@ func TestVisualCanvasGUIEmptySkillsToolContext(t *testing.T) {
 		t.Fatal("explicit deny-all allowlist change lost")
 	}
 }
+
+func TestVisualReleasePendingFirstHTTPCapture(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		t.Run(fmt.Sprint("running=", running), func(t *testing.T) {
+			a := appTest(t)
+			s, _ := a.create(a.dir, "local", "pending", nil)
+			scope := bindToolContext(s, a.config())
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if running {
+				var e error
+				ctx, e = a.begin(s.ID)
+				if e != nil {
+					t.Fatal(e)
+				}
+				defer a.end(s.ID)
+			}
+			entered := make(chan struct{})
+			unblock := make(chan struct{})
+			defer func() {
+				select {
+				case <-unblock:
+				default:
+					close(unblock)
+				}
+			}()
+			p := testPixels(2, 2)
+			h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var q RPC
+				_ = json.NewDecoder(r.Body).Decode(&q)
+				close(entered)
+				select {
+				case <-unblock:
+				case <-r.Context().Done():
+					return
+				}
+				_ = json.NewEncoder(w).Encode(RPC{Version: "2.0", ID: q.ID, Result: visualTestResponse(p, testFrame1, nil, "full", nil, p)})
+			}))
+			defer h.Close()
+			cl := &MCPClient{cfg: MCPConfig{Name: "tb", Transport: "http", URL: h.URL, VisualCanvas: true}, http: &http.Client{Timeout: 5 * time.Second}}
+			tool := importedTool{client: cl, name: "browser_visual", def: clone(Obj{"inputSchema": Obj{"type": "object", "properties": Obj{"canvas_protocol": Obj{"const": 1}}}})}
+			type outcome struct {
+				ob *visualObservation
+				e  error
+			}
+			done := make(chan outcome, 1)
+			go func() {
+				_, ob, e := a.callVisual(ctx, scope, tool, Obj{}, "browser_visual", "call")
+				done <- outcome{ob, e}
+			}()
+			select {
+			case <-entered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("capture not entered")
+			}
+			if len(a.visualSessionServers(s.ID)) != 1 {
+				t.Fatal("pending first HTTP capture not releasable")
+			}
+			if e := a.releaseVisualSession(s.ID); e != nil {
+				t.Fatal(e)
+			}
+			close(unblock)
+			select {
+			case o := <-done:
+				if o.e == nil || o.ob != nil {
+					t.Fatal("released pending result accepted", o.e)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("released capture did not stop")
+			}
+			if len(a.visualSessionServers(s.ID)) != 0 {
+				t.Fatal("released capture restored reference")
+			}
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if len(a.visualPending) != 0 || len(a.visualFrames) != 0 {
+				t.Fatal("pending release leaked state")
+			}
+		})
+	}
+}

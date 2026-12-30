@@ -114,8 +114,8 @@ minutes from the last completed authorized tool call; discovery and text-only tu
 Ordinary MCP clients and non-stdio servers continue their existing lifecycles.
 
 The child is exclusive to its session and registry/history/identity binding:
-another session configured for the same server is refused rather than sharing
-the grant or evicting the owner. In KeelTerm's current session, click
+another session or operator configured for the same server is refused rather than sharing
+the grant or evicting the owner. Non-retained and manual visual stdio children also reserve the server atomically. In KeelTerm's current session, click
 **Release canvas** (释放画布) to close the lease immediately without a model
 request, or explicitly call `browser_release` through the agent. A busy release
 cancels the local turn. Cancellation, failure, configuration change, rewind,
@@ -132,7 +132,7 @@ group/job on release and transport EOF before reaping the leader, including
 descendants with redirected output. A misbehaving descendant keeping the
 MCP stdout open can delay EOF; explicit release, transport failure and idle
 expiry still terminate the group. The Windows implementation is
-cross-compiled, not verified on a Windows browser/device. No failed/stale tools are automatically replayed. An authenticated
+cross-compiled, not verified on a Windows browser/device. Visual stdio initialization/discovery are bounded to 15 seconds and tool calls to 120 seconds, including blocked pipe writes; a timeout terminates the child/group. No failed/stale tools are automatically replayed. An authenticated
 operator can always stop the session, release the canvas, or use the browser's
 own revoke control. A snapshot already sent to the configured endpoint
 cannot be withdrawn.

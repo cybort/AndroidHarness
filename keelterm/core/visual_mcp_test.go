@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,6 +43,8 @@ func TestVisualMCPLeaseLifecycle(t *testing.T) {
 	}
 	c := a.config()
 	c.Sandbox.TrustedPeers = true
+	allowed := []string{mcpAlias("tb", "echo")}
+	c.Identities = []Identity{{ID: "limited", Name: "limited", Revision: 1, AllowedTools: &allowed}}
 	c.MCPServers = []MCPConfig{{Name: "tb", Transport: "stdio", Command: python, Args: []string{script}, Enabled: true, AllowModel: true, VisualCanvas: true, Tools: []string{"browser_visual", "echo"}}}
 	if err = a.saveConfig(c); err != nil {
 		t.Fatal(err)
@@ -49,6 +52,10 @@ func TestVisualMCPLeaseLifecycle(t *testing.T) {
 	c = a.config()
 	s, _ := a.create(a.dir, "local", "owner", nil)
 	other, _ := a.create(a.dir, "local", "other", nil)
+	limited, e := a.createProfile(a.dir, "local", "limited", nil, "limited", "", "")
+	if e != nil {
+		t.Fatal(e)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	defer func() { a.mu.Lock(); a.clearVisualMCPSessionLocked(""); a.mu.Unlock() }()
@@ -85,6 +92,10 @@ func TestVisualMCPLeaseLifecycle(t *testing.T) {
 		t.Fatal("stale timer closed new idle interval")
 	}
 	a.mu.Unlock()
+	limitedTools, temp := a.importMCP(ctx, limited, c)
+	if len(limitedTools) != 0 || len(temp) != 0 {
+		t.Fatal("non-retained limited session bypassed owner reservation")
+	}
 	denied, temporary := a.importMCP(ctx, other, c)
 	if len(denied) != 0 || len(temporary) != 0 {
 		t.Fatal("other session inherited browser client")
@@ -106,6 +117,20 @@ func TestVisualMCPLeaseLifecycle(t *testing.T) {
 	}
 	if _, e = first.call(ctx, Obj{}); e == nil {
 		t.Fatal("closed client unexpectedly usable")
+	}
+	limitedTools, temp = a.importMCP(ctx, limited, c)
+	limitedClient := limitedTools[mcpAlias("tb", "echo")]
+	if len(temp) != 0 || limitedClient.client == nil || sessionToolAllowed(c, limited, mcpAlias("tb", "browser_visual")) {
+		t.Fatal("bad temporary limited lease")
+	}
+	if _, e = a.callOwnedMCPText(ctx, limited.ID, limitedClient, Obj{}); e != nil {
+		t.Fatal(e)
+	}
+	a.finishVisualMCP(bindToolContext(limited, c), true)
+	select {
+	case <-limitedClient.client.peer.done:
+	case <-ctx.Done():
+		t.Fatal("non-retained temporary child not closed")
 	}
 	tools, temporary = a.importMCP(ctx, other, c)
 	third := tools[mcpAlias("tb", "echo")]
@@ -252,5 +277,182 @@ func TestVisualMCPIdleDeadlineNotRenewedByDiscovery(t *testing.T) {
 	case <-next.client.peer.done:
 	case <-ctx.Done():
 		t.Fatal("discovery-only process kept alive")
+	}
+}
+
+func TestVisualMCPGUIStartupReservation(t *testing.T) {
+	python, e := exec.LookPath("python3")
+	if e != nil {
+		t.Skip("Python unavailable")
+	}
+	a := appTest(t)
+	script := filepath.Join(a.dir, "gui.py")
+	marker := filepath.Join(a.dir, "entered")
+	gate := filepath.Join(a.dir, "gate")
+	source := strings.Replace(visualMCPFixture, `elif method=="tools/list":`, `elif method=="tools/list":
+        import time
+        open(sys.argv[1],"w").close()
+        end=time.monotonic()+5
+        while not os.path.exists(sys.argv[2]) and time.monotonic()<end:time.sleep(.01)`, 1)
+	if e = os.WriteFile(script, []byte(source), 0600); e != nil {
+		t.Fatal(e)
+	}
+	c := a.config()
+	c.Sandbox.TrustedPeers = true
+	c.MCPServers = []MCPConfig{{Name: "tb", Transport: "stdio", Command: python, Args: []string{script, marker, gate}, Enabled: true, AllowModel: true, VisualCanvas: true, Tools: []string{"browser_visual", "echo"}}}
+	if e = a.saveConfig(c); e != nil {
+		t.Fatal(e)
+	}
+	c = a.config()
+	s, _ := a.create(a.dir, "local", "model", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	defer func() { a.mu.Lock(); a.clearVisualMCPSessionLocked(""); a.mu.Unlock() }()
+	gui := make(chan error, 1)
+	go func() { _, e := a.mcpOperation(ctx, Obj{"server": "tb", "operation": "inspect"}); gui <- e }()
+	for end := time.Now().Add(3 * time.Second); ; {
+		if _, e = os.Stat(marker); e == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("GUI child did not enter tool discovery")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tools, temp := a.importMCP(ctx, s, c)
+	if len(tools) != 0 || len(temp) != 0 {
+		t.Fatal("model started overlapping GUI visual stdio child")
+	}
+	if e = os.WriteFile(gate, []byte("go"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	select {
+	case e = <-gui:
+		if e != nil {
+			t.Fatal(e)
+		}
+	case <-ctx.Done():
+		t.Fatal("GUI inspect never completed")
+	}
+	a.mu.Lock()
+	n := len(a.visualMCP)
+	a.mu.Unlock()
+	if n != 0 {
+		t.Fatal("GUI reservation leaked")
+	}
+	tools, temp = a.importMCP(ctx, s, c)
+	if len(tools) != 2 || len(temp) != 0 {
+		t.Fatal("fresh model owner not admitted")
+	}
+	peer := tools[mcpAlias("tb", "echo")].client.peer
+	a.finishVisualMCP(bindToolContext(s, c), true)
+	select {
+	case <-peer.done:
+	case <-ctx.Done():
+		t.Fatal("discovery-only child leaked after GUI test")
+	}
+}
+
+func TestVisualMCPInheritedOutputDiscoveryTimeout(t *testing.T) {
+	python, e := exec.LookPath("python3")
+	if e != nil {
+		t.Skip("Python unavailable")
+	}
+	a := appTest(t)
+	script := filepath.Join(a.dir, "inherit.py")
+	source := strings.Replace(visualMCPFixture, `elif method=="tools/call":`, `elif method=="tools/call":
+        import subprocess
+        subprocess.Popen([sys.executable,"-c","import time; time.sleep(30)"])
+        r["result"]={"content":[{"type":"text","text":"leader exits"}]}
+        print(json.dumps(r),flush=True)
+        sys.exit(0)`, 1)
+	if e = os.WriteFile(script, []byte(source), 0600); e != nil {
+		t.Fatal(e)
+	}
+	c := a.config()
+	c.Sandbox.TrustedPeers = true
+	c.MCPServers = []MCPConfig{{Name: "tb", Transport: "stdio", Command: python, Args: []string{script}, Enabled: true, AllowModel: true, VisualCanvas: true, Tools: []string{"browser_visual", "echo"}}}
+	if e = a.saveConfig(c); e != nil {
+		t.Fatal(e)
+	}
+	c = a.config()
+	s, _ := a.create(a.dir, "local", "owner", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	defer func() { a.mu.Lock(); a.clearVisualMCPSessionLocked(""); a.mu.Unlock() }()
+	tools, _ := a.importMCP(ctx, s, c)
+	first := tools[mcpAlias("tb", "echo")]
+	if first.client == nil {
+		t.Fatal("fixture absent")
+	}
+	if _, e = a.callOwnedMCPText(ctx, s.ID, first, Obj{}); e != nil {
+		t.Fatal(e)
+	}
+	a.finishVisualMCP(bindToolContext(s, c), true)
+	// The inherited stdout keeps the scanner alive after actual leader exit.
+	select {
+	case <-first.client.peer.done:
+		t.Fatal("fixture must retain inherited stdout")
+	case <-time.After(100 * time.Millisecond):
+	}
+	first.client.visualListTimeout = 150 * time.Millisecond
+	started := time.Now()
+	tools, temp := a.importMCP(ctx, s, c)
+	if len(tools) != 0 || len(temp) != 0 || time.Since(started) > 2*time.Second {
+		t.Fatal("dead leader discovery not bounded")
+	}
+	select {
+	case <-first.client.peer.done:
+	case <-ctx.Done():
+		t.Fatal("timed-out inherited child group not closed")
+	}
+	if len(a.visualSessionServers(s.ID)) != 0 {
+		t.Fatal("dead lease retained")
+	}
+}
+
+func TestVisualMCPHungToolTimeout(t *testing.T) {
+	python, e := exec.LookPath("python3")
+	if e != nil {
+		t.Skip("Python unavailable")
+	}
+	a := appTest(t)
+	script := filepath.Join(a.dir, "hang.py")
+	source := strings.Replace(visualMCPFixture, `elif method=="tools/call":`, `elif method=="tools/call":
+        import time
+        time.sleep(30)`, 1)
+	if e = os.WriteFile(script, []byte(source), 0600); e != nil {
+		t.Fatal(e)
+	}
+	c := a.config()
+	c.Sandbox.TrustedPeers = true
+	c.MCPServers = []MCPConfig{{Name: "tb", Transport: "stdio", Command: python, Args: []string{script}, Enabled: true, AllowModel: true, VisualCanvas: true, Tools: []string{"browser_visual", "echo"}}}
+	if e = a.saveConfig(c); e != nil {
+		t.Fatal(e)
+	}
+	c = a.config()
+	s, _ := a.create(a.dir, "local", "owner", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	defer func() { a.mu.Lock(); a.clearVisualMCPSessionLocked(""); a.mu.Unlock() }()
+	tools, _ := a.importMCP(ctx, s, c)
+	first := tools[mcpAlias("tb", "echo")]
+	if first.client == nil {
+		t.Fatal("fixture absent")
+	}
+	first.client.visualCallTimeout = 150 * time.Millisecond
+	started := time.Now()
+	_, e = a.callOwnedMCPText(ctx, s.ID, first, Obj{})
+	if !errors.Is(e, context.DeadlineExceeded) || time.Since(started) > 2*time.Second {
+		t.Fatal("hung tool not bounded", e)
+	}
+	a.visualMCPCallFailure(visualKey{s.ID, "tb"}, first.client, e)
+	select {
+	case <-first.client.peer.done:
+	case <-ctx.Done():
+		t.Fatal("hung tool process not closed")
+	}
+	if len(a.visualSessionServers(s.ID)) != 0 {
+		t.Fatal("hung lease retained")
 	}
 }
