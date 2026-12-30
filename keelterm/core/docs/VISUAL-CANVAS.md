@@ -43,7 +43,7 @@ session turns while the volatile reference lives, not browser data on disk.**
 4. Ask the model to observe the shared viewport with `browser_visual`. You may
    request a region or lower `max_width`; `source=latest/next` requires an
    already authorized and active capture stream. Local OCR is a separate tool
-   from TabBridge, scoped to a live frame; textual OCR is not a replacement
+   from TabBridge, scoped to the verified frame and view. A matching live OCR result retains that same image in the next request. Textual OCR is not a replacement
    for the verified image. Do not assume every visually detected control is
    clickable or permission to act.
 
@@ -90,7 +90,7 @@ context. A new turn starts without a wire image until a fresh observation.
 The memory reference is scoped to the local session, registered server,
 history revision, tool binding, policy and TabBridge view/frame. Other-session
 or operator actions invalidate references; release/stream restart, cancellation,
-rewind, configuration changes, deletion, disconnect and shutdown clear their
+rewind, configuration changes, deletion, observed disconnect/error and shutdown clear their
 applicable references. A new action drops the current wire image so the model
 cannot mistake it for the resulting screen. TabBridge's live checks and view
 identity guard externally changed or revoked tabs on the next capture. An
@@ -101,3 +101,34 @@ as authorization to click.
 Only the local Chat Completions loop negotiates this adapter. Legacy MCP tool
 calls, manual MCP inspection, remote ACP agents and non-canvas screenshot tools
 retain their existing semantics; they do not gain implied visual permissions.
+
+## Session-owned stdio browser sharing
+
+For an opted-in stdio server whose allowed `browser_visual` advertises
+canvas protocol 1, KeelTerm retains the MCP child after a successful local
+turn that actually invoked an authorized tool (discovery alone does not keep a new child) so the existing TabBridge browser grant and producer reference survive
+the next turn. The user does **not** need to pair again on that same live
+process; the next model request still has no image until the next authorized
+visual capture. At most four such children exist and each expires after ten
+minutes idle. The image reference is independently bounded to two minutes.
+Ordinary MCP clients and non-stdio servers continue their existing lifecycles.
+
+The child is exclusive to its session and registry/history/identity binding:
+another session configured for the same server is refused rather than sharing
+the grant or evicting the owner. In KeelTerm's current session, click
+**Release canvas** (释放画布) to close the lease immediately without a model
+request, or explicitly call `browser_release` through the agent. A busy release
+cancels the local turn. Cancellation, failure, configuration change, rewind,
+identity takeover, delete, ACP detach, observed process exit and shutdown
+also close the applicable child and discard its reference; a new process
+requires a fresh browser share. GUI manual MCP operations do not attach to
+an existing model-owned child. For HTTP servers, releasing the local reference
+does not revoke a separately controlled remote server; use its own controls.
+
+POSIX visual MCP processes have an isolated process group; Windows uses a
+kill-on-close Job Object. KeelTerm closes the child's stdin and terminates
+the owned group/job, preventing a local OCR subprocess from retaining the
+share. No failed/stale tools are automatically replayed. An authenticated
+operator can always stop the session, release the canvas, or use the browser's
+own revoke control. A snapshot already sent to the configured endpoint
+cannot be withdrawn.

@@ -37,6 +37,7 @@ type MCPClient struct {
 	http             *http.Client
 	version, session string
 	seq              atomic.Int64
+	closed           atomic.Bool
 	modern           bool
 	cwd              string
 	capabilities     Obj
@@ -70,7 +71,7 @@ func validateMCP(c Config) error {
 func newMCP(ctx context.Context, c MCPConfig, cwd string) (*MCPClient, error) {
 	m := &MCPClient{cfg: c, cwd: cwd, http: &http.Client{Timeout: 120 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	if c.Transport == "stdio" {
-		p, e := startPeer(Agent{Name: c.Name, Command: c.Command, Args: c.Args}, cwd, func(Obj) {}, func(Obj) Obj { return Obj{"outcome": Obj{"outcome": "cancelled"}} })
+		p, e := startPeerMode(Agent{Name: c.Name, Command: c.Command, Args: c.Args}, cwd, func(Obj) {}, func(Obj) Obj { return Obj{"outcome": Obj{"outcome": "cancelled"}} }, c.VisualCanvas)
 		if e != nil {
 			return nil, e
 		}
@@ -158,6 +159,9 @@ func (m *MCPClient) legacyProbeError(err error) bool {
 func (m *MCPClient) call(ctx context.Context, method string, params Obj) (Obj, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if m.closed.Load() {
+		return nil, errors.New("MCP client closed; start a fresh authorized session")
 	}
 	if m.modern {
 		// Per-request transport metadata is separate from user-supplied arguments.
@@ -309,6 +313,9 @@ func encodeMCPHeader(v string) string {
 }
 
 func (m *MCPClient) close() {
+	if m.closed.Swap(true) {
+		return
+	}
 	if m.peer != nil {
 		m.peer.close()
 		return
@@ -393,14 +400,30 @@ func (a *App) importMCP(ctx context.Context, s *Session, c Config) (map[string]i
 		if !m.Enabled || !(m.AllowModel || selected[m.Name] && m.AllowACP) || !mcpPolicyAllowed(c, m) || !sessionMCPAllowed(c, s, m) {
 			continue
 		}
-		cl, e := newMCP(ctx, m, s.Cwd)
+		var cl *MCPClient
+		var lease *visualMCPLease
+		var e error
+		if visualMCPRequested(c, s, m) {
+			cl, lease, e = a.acquireVisualMCP(ctx, s, c, m)
+		} else {
+			cl, e = newMCP(ctx, m, s.Cwd)
+		}
 		if e != nil {
 			a.emit(s.ID, "error", "MCP "+m.Name+": "+e.Error(), nil)
 			continue
 		}
-		clients = append(clients, cl)
+		if lease == nil {
+			clients = append(clients, cl)
+		}
 		tools, e := cl.list(ctx, "tools/list", "tools")
 		if e != nil {
+			if lease != nil {
+				a.closeVisualMCP(visualKey{s.ID, m.Name})
+			}
+			a.emit(s.ID, "error", "MCP "+m.Name+": "+e.Error(), nil)
+			continue
+		}
+		if e = a.requireVisualMCPCapability(s.ID, m.Name, lease, tools); e != nil {
 			a.emit(s.ID, "error", "MCP "+m.Name+": "+e.Error(), nil)
 			continue
 		}
@@ -430,6 +453,10 @@ func (a *App) importMCP(ctx context.Context, s *Session, c Config) (map[string]i
 	}
 	return out, clients
 }
+
+var errMCPToolReported = errors.New("MCP tool reported error")
+var errMCPToolTruncated = errors.New("MCP tool output truncated")
+
 func (t importedTool) call(ctx context.Context, args Obj) (string, error) {
 	r, e := t.client.call(ctx, "tools/call", Obj{"name": t.name, "arguments": args})
 	if e != nil {
@@ -440,10 +467,10 @@ func (t importedTool) call(ctx context.Context, args Obj) (string, error) {
 		return "", e
 	}
 	if len(b) > 256<<10 {
-		return string(b[:256<<10]) + "\n[truncated]", errors.New("MCP tool output truncated")
+		return string(b[:256<<10]) + "\n[truncated]", errMCPToolTruncated
 	}
 	if r["isError"] == true {
-		return string(b), errors.New("MCP tool reported error")
+		return string(b), errMCPToolReported
 	}
 	return string(b), nil
 }
@@ -526,6 +553,20 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (result Obj, err error) {
 				err = e
 			}
 		}()
+	}
+	if found.VisualCanvas && found.Transport == "stdio" {
+		a.mu.Lock()
+		owned := false
+		for k := range a.visualMCP {
+			if k.server == found.Name {
+				owned = true
+				break
+			}
+		}
+		a.mu.Unlock()
+		if owned {
+			return nil, errors.New("visual MCP server is owned by a local model session; release the browser from that session or cancel it first")
+		}
 	}
 	m, e := newMCP(ctx, *found, cwd)
 	if e != nil {

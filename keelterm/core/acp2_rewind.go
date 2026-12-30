@@ -122,6 +122,7 @@ func (a *App) rewindSession(sid, owner, cursor string) (map[string]bool, error) 
 		return nil, err
 	}
 	a.clearVisualSessionLocked(sid)
+	a.clearVisualMCPSessionLocked(sid)
 	// Do not replay model-origin intents accepted under the discarded history.
 	// Independent explicit GUI actions and external side effects are unchanged.
 	a.dropPendingCollabLocked(func(p pendingCollab) bool { return p.Session == sid && p.Origin != "gui" })

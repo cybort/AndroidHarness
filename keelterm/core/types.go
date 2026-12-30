@@ -135,10 +135,11 @@ type Session struct {
 	Busy                bool                     `json:"busy"`
 }
 type App struct {
-	visualEpoch    map[string]uint64          // protected by mu
-	visualOps      map[string]int             // active producer-changing operations
-	visualFrames   map[visualKey]*visualFrame // protected by mu; volatile
-	visualSlots    chan struct{}              // bound simultaneous PNG decoding
+	visualMCP      map[visualKey]*visualMCPLease // session-owned, protected by mu
+	visualEpoch    map[string]uint64             // protected by mu
+	visualOps      map[string]int                // active producer-changing operations
+	visualFrames   map[visualKey]*visualFrame    // protected by mu; volatile
+	visualSlots    chan struct{}                 // bound simultaneous PNG decoding
 	predictionsOff bool
 	scheduleActive *scheduledRun
 	collabActive   map[string]collabJob
@@ -366,7 +367,10 @@ func (a *App) end(id string) {
 func (a *App) cancel(id string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.clearVisualSessionLocked(id)
+	if id != "" {
+		a.clearVisualSessionLocked(id)
+		a.clearVisualMCPSessionLocked(id)
+	}
 	if f := a.running[id]; f != nil {
 		f()
 	}

@@ -256,6 +256,8 @@ func (a *App) takeoverSession(id, identity string) (*Session, error) {
 		a.sessions[id] = old
 		return nil, e
 	}
+	a.clearVisualSessionLocked(id)
+	a.clearVisualMCPSessionLocked(id)
 	return clone(s), nil
 }
 

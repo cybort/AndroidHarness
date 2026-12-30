@@ -25,6 +25,8 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 		return errors.New("configure a model first")
 	}
 	scope := bindToolContext(s, c)
+	finished := false
+	defer func() { a.finishVisualMCP(scope, finished) }()
 	imported, clients := a.importMCP(ctx, s, c)
 	defer func() {
 		for _, cl := range clients {
@@ -78,7 +80,6 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 	}
 	var observation *visualObservation
 	// A failed/cancelled turn must not retain a potentially revoked reference.
-	finished := false
 	defer func() {
 		if !finished {
 			a.mu.Lock()
@@ -106,7 +107,7 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 		}
 		client := &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		if hasVisual {
-			if _, e := a.checkToolContext(ctx, scope); e != nil {
+			if _, e := a.guardVisualDispatch(ctx, scope, observation); e != nil {
 				return e
 			}
 		}
@@ -171,6 +172,7 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 			var out string
 			// Only the observation from a successful visual call is attached.
 			// Even failed or nonvisual calls can change browser state.
+			previousObservation := observation
 			observation = nil
 			if e == nil {
 				live, scopeErr := a.checkToolContext(ctx, scope)
@@ -190,8 +192,11 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 					if !a.liveMCPAllowed(t.client.cfg, t.name, s) {
 						e = policyError("POLICY_DENIED", "MCP authority changed")
 					} else {
+						a.markVisualMCPUsed(s.ID, t.client)
 						if t.client.cfg.VisualCanvas && t.name == "browser_visual" {
 							out, observation, e = a.callVisual(ctx, scope, t, args, name, id)
+						} else if t.client.cfg.VisualCanvas && t.name == "browser_ocr" {
+							out, observation, e = a.callVisualOCR(ctx, scope, t, args, previousObservation)
 						} else {
 							if t.client.cfg.VisualCanvas {
 								server := t.client.cfg.Name
@@ -201,6 +206,10 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 								}
 								a.visualServerOperation(server, keep, true)
 								out, e = t.call(ctx, args)
+								a.visualMCPCallFailure(visualKey{s.ID, server}, t.client, e)
+								if t.name == "browser_release" {
+									a.closeVisualMCP(visualKey{s.ID, server})
+								}
 								if e != nil {
 									keep = ""
 								}

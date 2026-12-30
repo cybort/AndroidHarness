@@ -113,6 +113,7 @@ func (a *App) saveConfigLocked(c Config) error {
 	a.cfg = c
 	if changed {
 		a.clearVisualSessionLocked("")
+		a.clearVisualMCPSessionLocked("")
  if a.scheduleActive!=nil{a.scheduleActive.cancel()}
 		a.collabPending=nil
 		a.collabScopes=nil

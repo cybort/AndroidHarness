@@ -116,26 +116,36 @@ func scanRequests(r io.Reader, w *Wire, fn func(RPC)) {
 }
 
 type Peer struct {
-	wire          *Wire
-	cmd           *exec.Cmd
-	mu            sync.Mutex
-	pending       map[string]chan RPC
-	resultCapture *acpResultCapture // guarded by mu; consumed in scanner order
-	seq           atomic.Int64
-	done          chan struct{}
-	update        func(Obj)
-	load          bool
-	httpMCP       bool
-	remoteID      string
-	version       int
-	states        chan Obj
+	visualClose     func()
+	visualReap      func()
+	visualCloseOnce sync.Once
+	stdin           io.WriteCloser
+	wire            *Wire
+	cmd             *exec.Cmd
+	mu              sync.Mutex
+	pending         map[string]chan RPC
+	resultCapture   *acpResultCapture // guarded by mu; consumed in scanner order
+	seq             atomic.Int64
+	done            chan struct{}
+	update          func(Obj)
+	load            bool
+	httpMCP         bool
+	remoteID        string
+	version         int
+	states          chan Obj
 }
 
 func startPeer(agent Agent, cwd string, update func(Obj), permission func(Obj) Obj) (*Peer, error) {
+	return startPeerMode(agent, cwd, update, permission, false)
+}
+func startPeerMode(agent Agent, cwd string, update func(Obj), permission func(Obj) Obj, visual bool) (*Peer, error) {
 	cmd := exec.Command(agent.Command, agent.Args...)
 	cmd.Dir = cwd
 	cmd.Env = cleanEnv()
 	cmd.Stderr = os.Stderr
+	if visual {
+		configureVisualPeer(cmd)
+	}
 	in, e := cmd.StdinPipe()
 	if e != nil {
 		return nil, e
@@ -147,7 +157,17 @@ func startPeer(agent Agent, cwd string, update func(Obj), permission func(Obj) O
 	if e = cmd.Start(); e != nil {
 		return nil, e
 	}
-	p := &Peer{wire: &Wire{w: in}, cmd: cmd, pending: map[string]chan RPC{}, done: make(chan struct{}), update: update, states: make(chan Obj, 64)}
+	var kill, reap func()
+	if visual {
+		kill, reap, e = bindVisualPeer(cmd)
+		if e != nil {
+			_ = in.Close()
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return nil, e
+		}
+	}
+	p := &Peer{visualClose: kill, visualReap: reap, stdin: in, wire: &Wire{w: in}, cmd: cmd, pending: map[string]chan RPC{}, done: make(chan struct{}), update: update, states: make(chan Obj, 64)}
 	go func() {
 		scan(out, func(v RPC) {
 			if v.Method != "" {
@@ -194,6 +214,9 @@ func startPeer(agent Agent, cwd string, update func(Obj), permission func(Obj) O
 			}
 		})
 		_ = cmd.Wait()
+		if p.visualReap != nil {
+			p.visualReap()
+		}
 		close(p.done)
 	}()
 	return p, nil
@@ -232,7 +255,21 @@ func (p *Peer) callCapturing(ctx context.Context, m string, params Obj, capture 
 		return obj(v.Result), nil
 	}
 }
-func (p *Peer) close() { _ = p.cmd.Process.Kill() }
+func (p *Peer) close() {
+	if p.visualClose == nil {
+		_ = p.cmd.Process.Kill()
+		return
+	}
+	p.visualCloseOnce.Do(func() {
+		_ = p.stdin.Close()
+		select {
+		case <-p.done:
+			return
+		default:
+			p.visualClose()
+		}
+	})
+}
 func (a *App) remote(ctx context.Context, s *Session, prompt string) error {
 	return a.remoteCapturing(ctx, s, prompt, nil)
 }

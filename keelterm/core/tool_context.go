@@ -88,6 +88,7 @@ func (a *App) claimACPSession(id, owner string, names []string) error {
 		r.cancel()
 	}
 	a.clearVisualSessionLocked(id)
+	a.clearVisualMCPSessionLocked(id)
 	s.MCP = append([]string(nil), names...)
 	s.ToolBindingRevision++
 	a.signal()
@@ -100,6 +101,7 @@ func (a *App) releaseACPSession(id, owner string) {
 	defer a.mu.Unlock()
 	if a.acpOwners[id] == owner {
 		a.clearVisualSessionLocked(id)
+		a.clearVisualMCPSessionLocked(id)
 		if s := a.sessions[id]; s != nil {
 			s.MCP = nil
 			s.ToolBindingRevision++

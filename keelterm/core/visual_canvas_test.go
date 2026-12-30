@@ -148,8 +148,15 @@ func TestVisualCanvasScopeAndFence(t *testing.T) {
 	if ref, e := a.visualReference(ctx, scope, key); ref != f || e != nil {
 		t.Fatal("allowed same-session prior reference lost", e)
 	}
+	ob := &visualObservation{token: f.token, key: key, tool: "browser_visual", callID: "call"}
+	if _, attached, e := a.visualWireMessages(ctx, scope, nil, ob); e != nil || !attached {
+		t.Fatal("initial wire observation", e)
+	}
 	a.visualServerOperation("tb", "", true)
 	a.visualServerOperation("tb", "", false)
+	if _, e := a.guardVisualDispatch(ctx, scope, ob); e == nil {
+		t.Fatal("prepared image sent after concurrent GUI invalidation")
+	}
 	if e = a.acceptVisual(ctx, scope, key, 0, f, f); e == nil {
 		t.Fatal("stale update committed")
 	}
@@ -200,7 +207,7 @@ func TestVisualCanvasHTTPModelLoop(t *testing.T) {
 		t.Fatal("fixture too small")
 	}
 	var mu sync.Mutex
-	captures, actions, requests := 0, 0, 0
+	captures, actions, requests, ocrs := 0, 0, 0, 0
 	mcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -220,12 +227,24 @@ func TestVisualCanvasHTTPModelLoop(t *testing.T) {
 			result = Obj{"tools": []Obj{
 				{"name": "browser_visual", "inputSchema": Obj{"type": "object", "properties": Obj{"canvas_protocol": Obj{"anyOf": []Obj{{"const": 1, "type": "integer"}, {"type": "null"}}}, "base": Obj{"type": "string"}, "motion": Obj{"type": "boolean"}}}},
 				{"name": "browser_mouse", "inputSchema": Obj{"type": "object", "properties": Obj{}}},
+				{"name": "browser_ocr", "inputSchema": Obj{"type": "object", "properties": Obj{"frame": Obj{"type": "string"}, "view_id": Obj{"type": "string"}}}},
 			}}
 		case "tools/call":
 			args := obj(req.Params["arguments"])
 			if req.Params["name"] == "browser_mouse" {
 				actions++
 				result = Obj{"content": []Obj{{"type": "text", "text": "mouse ok"}}}
+				break
+			}
+			if req.Params["name"] == "browser_ocr" {
+				ocrs++
+				if args["frame"] != testFrame2 || args["view_id"] != testView {
+					t.Error("wrong OCR identity")
+				}
+				hash, _ := visualDigest(q)
+				meta := Obj{"frame": testFrame2, "view_id": testView, "pixel_sha256": hash, "region": []int{0, 0, 384, 384}, "viewport": []int{384, 384}, "size": []int{384, 384}, "engine": "tesseract-local", "lang": "eng", "words": []Obj{{"text": "fixture", "confidence": 0.91, "rect": []int{3, 4, 16, 16}, "css": []int{3, 4, 16, 16}}}, "controls": []Obj{{"index": 0, "label": "fixture", "evidence": "ocr_text", "actionability": "unverified", "rect": []int{3, 4, 16, 16}, "css": []int{3, 4, 16, 16}}}}
+				raw, _ := json.Marshal(meta)
+				result = Obj{"content": []Obj{{"type": "text", "text": string(raw)}}}
 				break
 			}
 			captures++
@@ -243,7 +262,7 @@ func TestVisualCanvasHTTPModelLoop(t *testing.T) {
 					t.Error("wrong automatic base", args)
 				}
 				result = patch
-			case 3, 4:
+			case 3, 4, 5:
 				if args["base"] != testFrame2 {
 					t.Error("wrong retained base after action or next turn", args)
 				}
@@ -259,6 +278,7 @@ func TestVisualCanvasHTTPModelLoop(t *testing.T) {
 	defer mcp.Close()
 	alias := mcpAlias("tb", "browser_visual")
 	mouse := mcpAlias("tb", "browser_mouse")
+	ocr := mcpAlias("tb", "browser_ocr")
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -282,7 +302,7 @@ func TestVisualCanvasHTTPModelLoop(t *testing.T) {
 				t.Error("base64 leaked into text transcript")
 			}
 		}
-		want := map[int]*image.RGBA{2: p, 3: q, 5: q, 7: q}[requests]
+		want := map[int]*image.RGBA{2: p, 3: q, 4: q, 6: q, 8: q, 10: q}[requests]
 		if want == nil && len(urls) != 0 || want != nil && len(urls) != 1 {
 			t.Error("unexpected image count", requests, len(urls))
 		}
@@ -308,15 +328,30 @@ func TestVisualCanvasHTTPModelLoop(t *testing.T) {
 		}
 		var tool string
 		switch requests {
-		case 1, 2, 4, 6:
+		case 1, 2, 5, 7, 9:
 			tool = alias
 		case 3:
+			tool = ocr
+		case 4:
 			tool = mouse
+		}
+		if requests == 4 {
+			m, _ := json.Marshal(messages)
+			if !bytes.Contains(m, []byte("ocr_text")) || !bytes.Contains(m, []byte("unverified")) {
+				t.Error("OCR metadata missing alongside retained image")
+			}
+		}
+		if requests == 10 {
+			http.Error(w, "should-not-echo-possibly-sensitive-provider-body", 400)
+			return
 		}
 		if tool != "" {
 			args := `{"base":"forged","motion":false}`
 			if tool == mouse {
 				args = "{}"
+			}
+			if tool == ocr {
+				args = fmt.Sprintf(`{"frame":%q,"view_id":%q}`, testFrame2, testView)
 			}
 			write(w, Obj{"choices": []Obj{{"message": Obj{"tool_calls": []Obj{{"id": fmt.Sprint("call", requests), "type": "function", "function": Obj{"name": tool, "arguments": args}}}}}}})
 		} else {
@@ -327,7 +362,7 @@ func TestVisualCanvasHTTPModelLoop(t *testing.T) {
 	c := a.config()
 	c.Model = Model{model.URL, "vision-fixture", ""}
 	c.Sandbox.AllowRemoteMCP = true
-	c.MCPServers = []MCPConfig{{Name: "tb", Transport: "http", URL: mcp.URL, Enabled: true, AllowModel: true, VisualCanvas: true, Tools: []string{"browser_visual", "browser_mouse"}}}
+	c.MCPServers = []MCPConfig{{Name: "tb", Transport: "http", URL: mcp.URL, Enabled: true, AllowModel: true, VisualCanvas: true, Tools: []string{"browser_visual", "browser_mouse", "browser_ocr"}}}
 	if e := a.saveConfig(c); e != nil {
 		t.Fatal(e)
 	}
@@ -343,14 +378,23 @@ func TestVisualCanvasHTTPModelLoop(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+	ctx, e := a.begin(s.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	e = a.run(ctx, s.ID, "observe")
+	a.end(s.ID)
+	if e == nil || !strings.Contains(e.Error(), "vision-capable") || strings.Contains(e.Error(), "should-not-echo") {
+		t.Fatal("incorrect nonvision error", e)
+	}
 	mu.Lock()
-	if requests != 7 || captures != 4 || actions != 1 {
-		t.Error("unexpected counts", requests, captures, actions)
+	if requests != 10 || captures != 5 || actions != 1 || ocrs != 1 {
+		t.Error("unexpected counts", requests, captures, actions, ocrs)
 	}
 	mu.Unlock()
 	ss, _ := a.get(s.ID)
 	b, _ := json.Marshal(ss)
-	if len(b) > 64<<10 || bytes.Contains(b, []byte("data:image/")) || bytes.Contains(b, []byte(`"type":"image"`)) {
+	if bytes.Contains(b, []byte("should-not-echo")) || len(b) > 64<<10 || bytes.Contains(b, []byte("data:image/")) || bytes.Contains(b, []byte(`"type":"image"`)) {
 		t.Fatal("visual data persisted")
 	}
 	if !bytes.Contains(b, []byte(testFrame2)) || !bytes.Contains(b, []byte("verified")) {
