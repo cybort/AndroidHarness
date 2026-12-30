@@ -19,16 +19,17 @@ import (
 )
 
 type MCPConfig struct {
-	Name       string   `json:"name"`
-	Transport  string   `json:"transport"`
-	Command    string   `json:"command,omitempty"`
-	Args       []string `json:"args,omitempty"`
-	URL        string   `json:"url,omitempty"`
-	KeyEnv     string   `json:"keyEnv,omitempty"`
-	Enabled    bool     `json:"enabled"`
-	AllowModel bool     `json:"allowModel"`
-	AllowACP   bool     `json:"allowAcp"`
-	Tools      []string `json:"tools"`
+	Name         string   `json:"name"`
+	Transport    string   `json:"transport"`
+	Command      string   `json:"command,omitempty"`
+	Args         []string `json:"args,omitempty"`
+	URL          string   `json:"url,omitempty"`
+	KeyEnv       string   `json:"keyEnv,omitempty"`
+	Enabled      bool     `json:"enabled"`
+	AllowModel   bool     `json:"allowModel"`
+	AllowACP     bool     `json:"allowAcp"`
+	VisualCanvas bool     `json:"visualCanvas,omitempty"`
+	Tools        []string `json:"tools"`
 }
 type MCPClient struct {
 	cfg              MCPConfig
@@ -574,6 +575,10 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (result Obj, err error) {
 			if _, e := a.checkToolContext(ctx, scope); e != nil {
 				return nil, e
 			}
+		}
+		if found.VisualCanvas {
+			a.visualServerOperation(found.Name, "", true)
+			defer a.visualServerOperation(found.Name, "", false)
 		}
 		return m.call(ctx, op, Obj{"name": str(p["name"]), "arguments": obj(p["arguments"])})
 	case "resources/read":

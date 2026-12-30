@@ -112,6 +112,7 @@ func (a *App) saveConfigLocked(c Config) error {
 	changed := c.PolicyRevision != a.cfg.PolicyRevision
 	a.cfg = c
 	if changed {
+		a.clearVisualSessionLocked("")
  if a.scheduleActive!=nil{a.scheduleActive.cancel()}
 		a.collabPending=nil
 		a.collabScopes=nil

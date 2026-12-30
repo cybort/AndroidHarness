@@ -17,8 +17,24 @@ type toolContext struct {
 	MCP              []string
 }
 
+// JSON snapshots omit empty optional skill lists. Their nil/empty distinction
+// carries no authority, unlike AllowedTools (nil permits, [] denies all).
+func canonicalToolProfile(p *SessionProfile) *SessionProfile {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	if len(c.ExtraSkills) == 0 {
+		c.ExtraSkills = nil
+	}
+	if len(c.Identity.Skills) == 0 {
+		c.Identity.Skills = nil
+	}
+	return &c
+}
+
 func bindToolContext(s *Session, c Config) toolContext {
-	return toolContext{s.ID, s.HistoryRevision, c.PolicyRevision, s.ToolBindingRevision, s.Cwd, s.Profile, clone(s.MCP)}
+	return toolContext{s.ID, s.HistoryRevision, c.PolicyRevision, s.ToolBindingRevision, s.Cwd, canonicalToolProfile(s.Profile), clone(s.MCP)}
 }
 
 func (a *App) checkToolContext(ctx context.Context, scope toolContext) (Config, error) {
@@ -34,7 +50,7 @@ func (a *App) checkToolContext(ctx context.Context, scope toolContext) (Config, 
 }
 func (a *App) validateToolContextLocked(scope toolContext) error {
 	s := a.sessions[scope.SessionID]
-	if s == nil || s.HistoryRevision != scope.HistoryRevision || s.ToolBindingRevision != scope.BindingRevision || s.Cwd != scope.Workspace || !reflect.DeepEqual(s.Profile, scope.Profile) || !reflect.DeepEqual(s.MCP, scope.MCP) || a.cfg.PolicyRevision != scope.RegistryRevision {
+	if s == nil || s.HistoryRevision != scope.HistoryRevision || s.ToolBindingRevision != scope.BindingRevision || s.Cwd != scope.Workspace || !reflect.DeepEqual(canonicalToolProfile(s.Profile), scope.Profile) || !reflect.DeepEqual(s.MCP, scope.MCP) || a.cfg.PolicyRevision != scope.RegistryRevision {
 		return policyError("POLICY_DENIED", "session tool context changed")
 	}
 	return a.checkStoredSessionLocked(scope.SessionID)
@@ -71,6 +87,7 @@ func (a *App) claimACPSession(id, owner string, names []string) error {
 	if r := a.scheduleActive; r != nil && r.sid == id {
 		r.cancel()
 	}
+	a.clearVisualSessionLocked(id)
 	s.MCP = append([]string(nil), names...)
 	s.ToolBindingRevision++
 	a.signal()
@@ -82,6 +99,7 @@ func (a *App) releaseACPSession(id, owner string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.acpOwners[id] == owner {
+		a.clearVisualSessionLocked(id)
 		if s := a.sessions[id]; s != nil {
 			s.MCP = nil
 			s.ToolBindingRevision++

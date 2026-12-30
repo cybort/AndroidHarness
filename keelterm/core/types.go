@@ -135,6 +135,10 @@ type Session struct {
 	Busy                bool                     `json:"busy"`
 }
 type App struct {
+	visualEpoch    map[string]uint64          // protected by mu
+	visualOps      map[string]int             // active producer-changing operations
+	visualFrames   map[visualKey]*visualFrame // protected by mu; volatile
+	visualSlots    chan struct{}              // bound simultaneous PNG decoding
 	predictionsOff bool
 	scheduleActive *scheduledRun
 	collabActive   map[string]collabJob
@@ -166,7 +170,7 @@ type App struct {
 }
 
 func newApp(dir, store string) (*App, error) {
-	a := &App{grants: map[string]PathGrant{}, dir: dir, store: filepath.Join(dir, store), acpOwners: map[string]string{}, rewinding: map[string]bool{}, sessions: map[string]*Session{}, running: map[string]context.CancelFunc{}, peers: map[string]*Peer{}, listeners: map[string]func(Event){}, token: uid(), permissions: map[string]*Permission{}, changed: make(chan struct{}), terminals: map[string]*Terminal{}}
+	a := &App{visualSlots: make(chan struct{}, 2), visualFrames: map[visualKey]*visualFrame{}, grants: map[string]PathGrant{}, dir: dir, store: filepath.Join(dir, store), acpOwners: map[string]string{}, rewinding: map[string]bool{}, sessions: map[string]*Session{}, running: map[string]context.CancelFunc{}, peers: map[string]*Peer{}, listeners: map[string]func(Event){}, token: uid(), permissions: map[string]*Permission{}, changed: make(chan struct{}), terminals: map[string]*Terminal{}}
 	b, e := os.ReadFile(filepath.Join(dir, "config.json"))
 	if errors.Is(e, os.ErrNotExist) {
 		a.cfg = defaults(dir)
@@ -240,7 +244,7 @@ func (a *App) createProfile(cwd, agent, title string, skills []string, identity,
 	}
 	cwd = root
 	agent = harness
-	profile.ExtraSkills = clone(skills)
+	profile.ExtraSkills = append([]string(nil), skills...)
 	skills = mergedSkills(profile.Identity.Skills, skills)
 	if cwd == "" {
 		cwd, _ = os.Getwd()
@@ -362,6 +366,7 @@ func (a *App) end(id string) {
 func (a *App) cancel(id string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.clearVisualSessionLocked(id)
 	if f := a.running[id]; f != nil {
 		f()
 	}

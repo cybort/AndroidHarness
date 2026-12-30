@@ -554,6 +554,7 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 					a.sessions[id] = s
 				} else {
 					s.clearPrediction()
+					a.clearVisualSessionLocked(id)
 					if peer := a.peers[id]; peer != nil {
 						peer.close()
 						delete(a.peers, id)
@@ -703,6 +704,7 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		gate.Unlock()
 		_ = srv.Close()
 		cancelTurns := func() {
+			a.clearVisualSessionLocked("")
 			a.collabStopping = true
 			for _, s := range a.sessions {
 				s.clearPrediction()
