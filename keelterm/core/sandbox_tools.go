@@ -9,6 +9,9 @@ import (
 
 func (a *App) extraToolDefs(c Config) []Obj {
 	d := []Obj{}
+	if c.Sandbox.ProgrammaticToolCalling {
+		d = append(d, programDefinition())
+	}
 	schema := func(props Obj, req []any) Obj {
 		return Obj{"type": "object", "properties": props, "required": req, "additionalProperties": false}
 	}
@@ -21,7 +24,7 @@ func (a *App) extraToolDefs(c Config) []Obj {
 	return d
 }
 func isSandboxBuiltin(name string) bool {
-	return name == "workspace_read" || name == "workspace_create" || name == "sandbox_https_get"
+	return name == programTool || name == "workspace_read" || name == "workspace_create" || name == "sandbox_https_get"
 }
 func (a *App) invokeSandbox(ctx context.Context, s *Session, c Config, name string, args Obj, channel string) (string, error) {
 	if (channel != "gui" && channel != "model") || !sessionToolAllowed(c, s, name) {
@@ -36,6 +39,9 @@ func (a *App) invokeSandbox(ctx context.Context, s *Session, c Config, name stri
 	}
 	if def == nil {
 		return "", policyError("SANDBOX_UNAVAILABLE", "tool disabled or backend unavailable")
+	}
+	if name == programTool {
+		return a.runProgram(ctx, s, c, args, channel)
 	}
 	if e := checkArgs(obj(def["inputSchema"]), args); e != nil {
 		return "", policyError("REVIEW_CORRECTNESS", e.Error())

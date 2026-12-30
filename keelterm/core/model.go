@@ -11,9 +11,6 @@ import (
 	"time"
 )
 
-func (a *App) local(ctx context.Context, s *Session, prompt string) error {
-	return a.localTurn(ctx, s, prompt, false)
-}
 func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored bool) error {
 	c := a.config()
 	model := c.Model
