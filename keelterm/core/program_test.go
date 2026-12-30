@@ -188,7 +188,7 @@ func TestProgramSingleModelReply(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = a.local(context.Background(), s, "run"); e != nil {
+	if e = a.localTurn(context.Background(), s, "run", false); e != nil {
 		t.Fatal(e)
 	}
 	if log := a.auditList(); len(log) != 3 || log[2].Tool != programTool || log[2].Decision != "completed" {
