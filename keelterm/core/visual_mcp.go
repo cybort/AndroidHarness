@@ -15,7 +15,8 @@ const visualMCPIdleTTL = 10 * time.Minute
 const visualMCPMax = 4
 
 type visualMCPLease struct {
-	used           bool // an actual authorized tool call, not discovery alone
+	lastUsed       time.Time // last completed actual authorized MCP call
+	inTool         bool
 	scope          toolContext
 	config         MCPConfig
 	client         *MCPClient
@@ -67,6 +68,37 @@ func visualMCPRequested(c Config, s *Session, m MCPConfig) bool {
 	return m.VisualCanvas && m.Transport == "stdio" && allowedMCPTool(m, "browser_visual") && sessionToolAllowed(c, s, mcpAlias(m.Name, "browser_visual"))
 }
 
+func (a *App) visualMCPNowLocked() time.Time {
+	if a.nowVisualMCP != nil {
+		return a.nowVisualMCP()
+	}
+	return time.Now()
+}
+func (a *App) visualMCPExpiredLocked(l *visualMCPLease) bool {
+	return !l.inTool && !l.lastUsed.IsZero() && !a.visualMCPNowLocked().Before(l.lastUsed.Add(visualMCPIdleTTL))
+}
+func (a *App) armVisualMCPIdleLocked(key visualKey, l *visualMCPLease) {
+	if l.timer != nil {
+		l.timer.Stop()
+		l.timer = nil
+	}
+	if l.lastUsed.IsZero() || l.inTool {
+		return
+	}
+	l.idleGeneration++
+	generation := l.idleGeneration
+	delay := l.lastUsed.Add(visualMCPIdleTTL).Sub(a.visualMCPNowLocked())
+	if delay <= 0 {
+		a.closeVisualMCPLocked(key)
+		return
+	}
+	l.timer = time.AfterFunc(delay, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.expireVisualMCPLocked(key, l, generation)
+	})
+}
+
 // Acquire an existing exclusively session-owned process or reserve the slot
 // before launch. Recheck policy after asynchronous initialization, because
 // a concurrent revoke/cancel may have removed the reservation.
@@ -83,7 +115,7 @@ func (a *App) acquireVisualMCP(ctx context.Context, s *Session, c Config, m MCPC
 		return nil, nil, ctx.Err()
 	}
 	for k, l := range a.visualMCP {
-		if l.client != nil && !l.client.visualAlive() {
+		if l.client != nil && (!l.client.visualAlive() || a.visualMCPExpiredLocked(l)) {
 			a.closeVisualMCPLocked(k)
 		}
 	}
@@ -93,11 +125,7 @@ func (a *App) acquireVisualMCP(ctx context.Context, s *Session, c Config, m MCPC
 			return nil, nil, errors.New("visual MCP client already in use by this session")
 		}
 		if reflect.DeepEqual(old.scope, scope) && reflect.DeepEqual(old.config, m) && old.client.visualAlive() {
-			if old.timer != nil {
-				old.timer.Stop()
-				old.timer = nil
-			}
-			old.idleGeneration++
+			// Discovery/model-only turns do not pause or renew idle time.
 			old.active = true
 			cl := old.client
 			a.mu.Unlock()
@@ -150,12 +178,65 @@ func (a *App) acquireVisualMCP(ctx context.Context, s *Session, c Config, m MCPC
 	return cl, lease, nil
 }
 
-func (a *App) markVisualMCPUsed(sid string, m *MCPClient) {
+// Only an actual authorized tools/call suspends the idle deadline. Discovery,
+// rejected local arguments and unrelated model inference never renew it.
+func (a *App) beginVisualMCPUse(ctx context.Context, sid string, m *MCPClient) (func(), error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if l := a.visualMCP[visualKey{sid, m.cfg.Name}]; l != nil && l.client == m && l.active {
-		l.used = true
+	if e := ctx.Err(); e != nil {
+		return nil, e
 	}
+	key := visualKey{sid, m.cfg.Name}
+	l := a.visualMCP[key]
+	if l == nil {
+		if m.closed.Load() {
+			return nil, errors.New("visual MCP lease expired or closed; start a fresh authorized turn")
+		}
+		return func() {}, nil // ordinary MCP client
+	}
+	if l.client != m || !l.active || l.inTool || !m.visualAlive() || a.visualMCPExpiredLocked(l) {
+		if l.client == m && (a.visualMCPExpiredLocked(l) || !m.visualAlive()) {
+			a.closeVisualMCPLocked(key)
+		}
+		return nil, errors.New("visual MCP lease unavailable or expired; start a fresh authorized turn")
+	}
+	if e := a.validateToolContextLocked(l.scope); e != nil {
+		return nil, e
+	}
+	l.idleGeneration++ // fence any already queued idle callback
+	if l.timer != nil {
+		l.timer.Stop()
+		l.timer = nil
+	}
+	l.inTool = true
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.visualMCP[key] != l || !l.inTool {
+			return
+		}
+		l.inTool = false
+		l.lastUsed = a.visualMCPNowLocked()
+		a.armVisualMCPIdleLocked(key, l)
+	}, nil
+}
+
+func (a *App) callOwnedVisualMCP(ctx context.Context, key visualKey, t importedTool, args Obj) (Obj, error) {
+	finish, e := a.beginVisualMCPUse(ctx, key.session, t.client)
+	if e != nil {
+		return nil, e
+	}
+	defer finish()
+	return t.client.call(ctx, "tools/call", Obj{"name": t.name, "arguments": args})
+}
+
+func (a *App) callOwnedMCPText(ctx context.Context, sid string, t importedTool, args Obj) (string, error) {
+	finish, e := a.beginVisualMCPUse(ctx, sid, t.client)
+	if e != nil {
+		return "", e
+	}
+	defer finish()
+	return t.call(ctx, args)
 }
 
 // A negotiated lease must still advertise canvas protocol on each tool-list
@@ -180,23 +261,16 @@ func (a *App) finishVisualMCP(scope toolContext, success bool) {
 		if k.session != scope.SessionID || !reflect.DeepEqual(l.scope, scope) {
 			continue
 		}
-		if !success || !l.used || !l.client.visualAlive() || a.validateToolContextLocked(scope) != nil {
+		if !success || l.lastUsed.IsZero() || !l.client.visualAlive() || a.validateToolContextLocked(scope) != nil || a.visualMCPExpiredLocked(l) {
 			a.closeVisualMCPLocked(k)
 			continue
 		}
 		l.active = false
-		if l.timer != nil {
-			l.timer.Stop()
+		// The timer already runs from the last actual completed tool call,
+		// even while a later text-only turn is active. Do not re-arm it here.
+		if l.timer == nil {
+			a.armVisualMCPIdleLocked(k, l)
 		}
-		l.idleGeneration++
-		generation := l.idleGeneration
-		lease := l
-		key := k
-		l.timer = time.AfterFunc(visualMCPIdleTTL, func() {
-			a.mu.Lock()
-			defer a.mu.Unlock()
-			a.expireVisualMCPLocked(key, lease, generation)
-		})
 	}
 }
 
@@ -214,9 +288,14 @@ func (a *App) visualMCPCallFailure(key visualKey, m *MCPClient, err error) {
 }
 
 func (a *App) expireVisualMCPLocked(key visualKey, lease *visualMCPLease, generation uint64) {
-	if a.visualMCP[key] == lease && !lease.active && lease.idleGeneration == generation {
-		a.closeVisualMCPLocked(key)
+	if a.visualMCP[key] != lease || lease.inTool || lease.idleGeneration != generation {
+		return
 	}
+	if a.visualMCPExpiredLocked(lease) {
+		a.closeVisualMCPLocked(key)
+		return
+	}
+	a.armVisualMCPIdleLocked(key, lease)
 }
 
 func (a *App) visualSessionServers(sid string) []string {

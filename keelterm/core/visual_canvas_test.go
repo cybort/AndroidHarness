@@ -225,9 +225,9 @@ func TestVisualCanvasHTTPModelLoop(t *testing.T) {
 			return
 		case "tools/list":
 			result = Obj{"tools": []Obj{
-				{"name": "browser_visual", "inputSchema": Obj{"type": "object", "properties": Obj{"canvas_protocol": Obj{"anyOf": []Obj{{"const": 1, "type": "integer"}, {"type": "null"}}}, "base": Obj{"type": "string"}, "motion": Obj{"type": "boolean"}}}},
-				{"name": "browser_mouse", "inputSchema": Obj{"type": "object", "properties": Obj{}}},
-				{"name": "browser_ocr", "inputSchema": Obj{"type": "object", "properties": Obj{"frame": Obj{"type": "string"}, "view_id": Obj{"type": "string"}}}},
+				{"name": "browser_visual", "inputSchema": Obj{"type": "object", "properties": Obj{"canvas_protocol": Obj{"anyOf": []Obj{{"const": 1, "type": "integer"}, {"type": "null"}}}, "base": Obj{"type": "string"}, "motion": Obj{"type": "boolean"}, "max_width": Obj{"type": "integer"}, "source": Obj{"type": "string"}}, "required": []string{"source", "base", "motion", "canvas_protocol"}}},
+				{"name": "browser_mouse", "inputSchema": Obj{"type": "object", "properties": Obj{"x": Obj{"type": "number"}, "visual_frame": Obj{"type": "string"}, "view_id": Obj{"type": "string"}}, "required": []string{"x"}}},
+				{"name": "browser_ocr", "inputSchema": Obj{"type": "object", "properties": Obj{"frame": Obj{"type": "string"}, "view_id": Obj{"type": "string"}}, "required": []string{"frame", "view_id"}}},
 			}}
 		case "tools/call":
 			args := obj(req.Params["arguments"])
@@ -285,6 +285,40 @@ func TestVisualCanvasHTTPModelLoop(t *testing.T) {
 		requests++
 		var payload Obj
 		_ = json.NewDecoder(r.Body).Decode(&payload)
+		// Strict OpenAI-compatible providers read function.parameters, not
+		// MCP inputSchema. Require exact nonmanaged properties/required fields.
+		found := map[string]bool{}
+		for _, raw := range arr(payload["tools"]) {
+			fn := obj(obj(raw)["function"])
+			name := str(fn["name"])
+			if name != alias && name != ocr && name != mouse {
+				continue
+			}
+			found[name] = true
+			if _, wrong := fn["inputSchema"]; wrong {
+				t.Error("MCP inputSchema leaked into model function")
+			}
+			params := obj(fn["parameters"])
+			props := obj(params["properties"])
+			req := arr(params["required"])
+			switch name {
+			case alias:
+				if len(props) != 2 || props["max_width"] == nil || props["source"] == nil || len(req) != 1 || req[0] != "source" {
+					t.Error("wrong visual function parameters", params)
+				}
+			case ocr:
+				if len(props) != 2 || props["frame"] == nil || props["view_id"] == nil || len(req) != 2 || req[0] != "frame" || req[1] != "view_id" {
+					t.Error("OCR mandatory parameters missing", params)
+				}
+			case mouse:
+				if len(props) != 3 || props["x"] == nil || props["visual_frame"] == nil || props["view_id"] == nil || len(req) != 1 || req[0] != "x" {
+					t.Error("ordinary MCP schema not preserved", params)
+				}
+			}
+		}
+		if len(found) != 3 {
+			t.Error("missing advertised MCP tools", found)
+		}
 		messages := arr(payload["messages"])
 		var urls []string
 		for _, v := range messages {

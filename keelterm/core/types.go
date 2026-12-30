@@ -135,6 +135,7 @@ type Session struct {
 	Busy                bool                     `json:"busy"`
 }
 type App struct {
+	nowVisualMCP   func() time.Time              // internal idle-clock seam, protected by mu
 	visualMCP      map[visualKey]*visualMCPLease // session-owned, protected by mu
 	visualEpoch    map[string]uint64             // protected by mu
 	visualOps      map[string]int                // active producer-changing operations

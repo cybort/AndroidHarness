@@ -64,9 +64,18 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 			delete(props, "base")
 			delete(props, "canvas_protocol")
 			delete(props, "motion")
+			if required, ok := schema["required"].([]any); ok {
+				keep := make([]any, 0, len(required))
+				for _, field := range required {
+					if field != "base" && field != "motion" && field != "canvas_protocol" {
+						keep = append(keep, field)
+					}
+				}
+				schema["required"] = keep
+			}
 			def["description"] = str(def["description"]) + " KeelTerm manages the PNG canvas and base automatically; use the latest observation attachment and region/size for coordinates. Old pixels are not persisted."
 		}
-		defs = append(defs, Obj{"type": "function", "function": def})
+		defs = append(defs, Obj{"type": "function", "function": Obj{"name": def["name"], "description": def["description"], "parameters": def["inputSchema"]}})
 	}
 	instructions := sessionInstructions(s, c)
 	if canvasEnabled {
@@ -192,7 +201,6 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 					if !a.liveMCPAllowed(t.client.cfg, t.name, s) {
 						e = policyError("POLICY_DENIED", "MCP authority changed")
 					} else {
-						a.markVisualMCPUsed(s.ID, t.client)
 						if t.client.cfg.VisualCanvas && t.name == "browser_visual" {
 							out, observation, e = a.callVisual(ctx, scope, t, args, name, id)
 						} else if t.client.cfg.VisualCanvas && t.name == "browser_ocr" {
@@ -205,7 +213,7 @@ func (a *App) localTurn(ctx context.Context, s *Session, prompt string, stored b
 									keep = ""
 								}
 								a.visualServerOperation(server, keep, true)
-								out, e = t.call(ctx, args)
+								out, e = a.callOwnedMCPText(ctx, s.ID, t, args)
 								a.visualMCPCallFailure(visualKey{s.ID, server}, t.client, e)
 								if t.name == "browser_release" {
 									a.closeVisualMCP(visualKey{s.ID, server})

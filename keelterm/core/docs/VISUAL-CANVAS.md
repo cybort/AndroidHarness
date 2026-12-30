@@ -110,7 +110,7 @@ turn that actually invoked an authorized tool (discovery alone does not keep a n
 the next turn. The user does **not** need to pair again on that same live
 process; the next model request still has no image until the next authorized
 visual capture. At most four such children exist and each expires after ten
-minutes idle. The image reference is independently bounded to two minutes.
+minutes from the last completed authorized tool call; discovery and text-only turns do not renew or suspend this deadline. The image reference is independently bounded to two minutes.
 Ordinary MCP clients and non-stdio servers continue their existing lifecycles.
 
 The child is exclusive to its session and registry/history/identity binding:

@@ -515,7 +515,7 @@ func (a *App) callVisual(ctx context.Context, scope toolContext, t importedTool,
 	if ref != nil {
 		params["base"] = ref.id
 	}
-	result, err := t.client.call(ctx, "tools/call", Obj{"name": t.name, "arguments": params})
+	result, err := a.callOwnedVisualMCP(ctx, key, t, params)
 	if err != nil {
 		a.visualMCPCallFailure(key, t.client, err)
 		return "", nil, errors.New("visual capture failed; check authorizations/connection and request full frame")
@@ -550,7 +550,7 @@ func (a *App) callVisualOCR(ctx context.Context, scope toolContext, t importedTo
 		return "", nil, errors.New("OCR requires the current verified canvas frame and view; call browser_visual")
 	}
 	a.visualServerOperation(key.server, key.session, true)
-	result, err := t.client.call(ctx, "tools/call", Obj{"name": t.name, "arguments": args})
+	result, err := a.callOwnedVisualMCP(ctx, key, t, args)
 	a.visualMCPCallFailure(key, t.client, err)
 	keep := key.session
 	if err != nil || result["isError"] == true {

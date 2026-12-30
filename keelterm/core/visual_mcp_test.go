@@ -59,8 +59,7 @@ func TestVisualMCPLeaseLifecycle(t *testing.T) {
 		t.Fatal("visual child not leased", len(temporary), len(tools))
 	}
 	first := tools[mcpAlias("tb", "echo")]
-	a.markVisualMCPUsed(s.ID, first.client)
-	pid, e := first.call(ctx, Obj{})
+	pid, e := a.callOwnedMCPText(ctx, s.ID, first, Obj{})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -74,7 +73,7 @@ func TestVisualMCPLeaseLifecycle(t *testing.T) {
 	}
 	tools, temporary = a.importMCP(ctx, s, c)
 	second := tools[mcpAlias("tb", "echo")]
-	pid2, e := second.call(ctx, Obj{})
+	pid2, e := a.callOwnedMCPText(ctx, s.ID, second, Obj{})
 	if e != nil || first.client != second.client || pid != pid2 || len(temporary) != 0 {
 		t.Fatal("child not reused", e)
 	}
@@ -110,11 +109,10 @@ func TestVisualMCPLeaseLifecycle(t *testing.T) {
 	}
 	tools, temporary = a.importMCP(ctx, other, c)
 	third := tools[mcpAlias("tb", "echo")]
-	a.markVisualMCPUsed(other.ID, third.client)
 	if len(temporary) != 0 || third.client == nil || third.client == first.client {
 		t.Fatal("new session did not create independent child")
 	}
-	pid3, e := third.call(ctx, Obj{})
+	pid3, e := a.callOwnedMCPText(ctx, other.ID, third, Obj{})
 	if e != nil || pid3 == pid {
 		t.Fatal("new session reused process", e)
 	}
@@ -157,5 +155,102 @@ func TestVisualMCPRequiresNegotiatedSchema(t *testing.T) {
 	tools, temporary := a.importMCP(ctx, s, a.config())
 	if len(tools) != 0 || len(temporary) != 0 || len(a.visualSessionServers(s.ID)) != 0 {
 		t.Fatal("unnegotiated visual peer retained")
+	}
+}
+
+func TestVisualMCPIdleDeadlineNotRenewedByDiscovery(t *testing.T) {
+	python, e := exec.LookPath("python3")
+	if e != nil {
+		t.Skip("Python fixture unavailable")
+	}
+	a := appTest(t)
+	script := filepath.Join(a.dir, "visual-idle.py")
+	if e = os.WriteFile(script, []byte(visualMCPFixture), 0600); e != nil {
+		t.Fatal(e)
+	}
+	c := a.config()
+	c.Sandbox.TrustedPeers = true
+	c.MCPServers = []MCPConfig{{Name: "tb", Transport: "stdio", Command: python, Args: []string{script}, Enabled: true, AllowModel: true, VisualCanvas: true, Tools: []string{"browser_visual", "echo"}}}
+	if e = a.saveConfig(c); e != nil {
+		t.Fatal(e)
+	}
+	c = a.config()
+	s, _ := a.create(a.dir, "local", "owner", nil)
+	other, _ := a.create(a.dir, "local", "other", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	defer func() { a.mu.Lock(); a.clearVisualMCPSessionLocked(""); a.mu.Unlock() }()
+	start := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+	now := start
+	a.mu.Lock()
+	a.nowVisualMCP = func() time.Time { return now }
+	a.mu.Unlock()
+	scope := bindToolContext(s, c)
+	key := visualKey{s.ID, "tb"}
+	tools, _ := a.importMCP(ctx, s, c)
+	first := tools[mcpAlias("tb", "echo")]
+	if first.client == nil {
+		t.Fatal("missing initial tool")
+	}
+	if _, e = a.callOwnedMCPText(ctx, s.ID, first, Obj{}); e != nil {
+		t.Fatal(e)
+	}
+	a.finishVisualMCP(scope, true)
+	a.mu.Lock()
+	l := a.visualMCP[key]
+	generation := l.idleGeneration
+	deadline := l.lastUsed.Add(visualMCPIdleTTL)
+	now = start.Add(9 * time.Minute)
+	a.mu.Unlock()
+	// A pure-text turn discovers tools but executes none.
+	tools, _ = a.importMCP(ctx, s, c)
+	if tools[mcpAlias("tb", "echo")].client != first.client {
+		t.Fatal("lease not reused before deadline")
+	}
+	a.finishVisualMCP(scope, true)
+	a.mu.Lock()
+	if a.visualMCP[key] != l || l.idleGeneration != generation || l.lastUsed.Add(visualMCPIdleTTL) != deadline {
+		a.mu.Unlock()
+		t.Fatal("discovery-only turn renewed lease")
+	}
+	a.mu.Unlock()
+	denied, _ := a.importMCP(ctx, other, c)
+	if len(denied) != 0 {
+		t.Fatal("other session inherited before expiry")
+	}
+	// Begin another discovery-only turn and let original timer fire during
+	// its model inference: active turn is not the same as active tool use.
+	tools, _ = a.importMCP(ctx, s, c)
+	if tools[mcpAlias("tb", "echo")].client != first.client {
+		t.Fatal("missing retained discovery")
+	}
+	a.mu.Lock()
+	now = deadline
+	a.expireVisualMCPLocked(key, l, generation)
+	if a.visualMCP[key] != nil {
+		a.mu.Unlock()
+		t.Fatal("deadline suspended by text-only turn")
+	}
+	a.mu.Unlock()
+	select {
+	case <-first.client.peer.done:
+	case <-ctx.Done():
+		t.Fatal("expired child not closed")
+	}
+	if _, e = a.callOwnedMCPText(ctx, s.ID, first, Obj{}); e == nil {
+		t.Fatal("expired tool silently ran")
+	}
+	a.finishVisualMCP(scope, true)
+	// New session gets a fresh process only, no transferred grant.
+	tools, _ = a.importMCP(ctx, other, c)
+	next := tools[mcpAlias("tb", "echo")]
+	if next.client == nil || next.client == first.client {
+		t.Fatal("new owner did not get independent process")
+	}
+	a.finishVisualMCP(bindToolContext(other, c), true) // discovery alone closes new unused lease
+	select {
+	case <-next.client.peer.done:
+	case <-ctx.Done():
+		t.Fatal("discovery-only process kept alive")
 	}
 }
