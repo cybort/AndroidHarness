@@ -295,8 +295,9 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 				}
 				write(w, struct {
 					*Session
-					Replies []string `json:"replies,omitempty"`
-				}{s, a.repliesFor(s)})
+					Replies       []string `json:"replies,omitempty"`
+					VisualServers []string `json:"visualServers,omitempty"`
+				}{s, a.repliesFor(s), a.visualSessionServers(s.ID)})
 			default:
 				http.NotFound(w, r)
 			}
@@ -429,6 +430,12 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 				return
 			}
 			write(w, v)
+		case "visual/release":
+			if e := a.releaseVisualSession(id); e != nil {
+				fail(w, e)
+				return
+			}
+			write(w, Obj{"ok": true})
 		case "mcp/operation":
 			v, e := a.mcpOperation(r.Context(), p)
 			if e != nil {
@@ -563,6 +570,8 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 					a.sessions[id] = s
 				} else {
 					s.clearPrediction()
+					a.clearVisualSessionLocked(id)
+					a.clearVisualMCPSessionLocked(id)
 					if peer := a.peers[id]; peer != nil {
 						peer.close()
 						delete(a.peers, id)
@@ -712,6 +721,8 @@ func (a *App) serveGUIContext(ctx context.Context, port int, noOpen bool, ready 
 		gate.Unlock()
 		_ = srv.Close()
 		cancelTurns := func() {
+			a.clearVisualSessionLocked("")
+			a.clearVisualMCPSessionLocked("")
 			a.collabStopping = true
 			for _, s := range a.sessions {
 				s.clearPrediction()

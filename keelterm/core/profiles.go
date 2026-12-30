@@ -256,6 +256,8 @@ func (a *App) takeoverSession(id, identity string) (*Session, error) {
 		a.sessions[id] = old
 		return nil, e
 	}
+	a.clearVisualSessionLocked(id)
+	a.clearVisualMCPSessionLocked(id)
 	return clone(s), nil
 }
 
@@ -318,7 +320,7 @@ func sessionOverrides(s *Session) (string, []string) {
 	if s.Profile == nil {
 		return "", clone(s.Skills)
 	}
-	return s.Profile.Instructions, clone(s.Profile.ExtraSkills)
+	return s.Profile.Instructions, append([]string(nil), s.Profile.ExtraSkills...)
 }
 func mergedSkills(base, extra []string) []string {
 	seen := map[string]bool{}

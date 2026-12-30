@@ -19,28 +19,31 @@ import (
 )
 
 type MCPConfig struct {
-	Name       string   `json:"name"`
-	Transport  string   `json:"transport"`
-	Command    string   `json:"command,omitempty"`
-	Args       []string `json:"args,omitempty"`
-	URL        string   `json:"url,omitempty"`
-	KeyEnv     string   `json:"keyEnv,omitempty"`
-	Enabled    bool     `json:"enabled"`
-	AllowModel bool     `json:"allowModel"`
-	AllowACP   bool     `json:"allowAcp"`
-	Tools      []string `json:"tools"`
+	Name         string   `json:"name"`
+	Transport    string   `json:"transport"`
+	Command      string   `json:"command,omitempty"`
+	Args         []string `json:"args,omitempty"`
+	URL          string   `json:"url,omitempty"`
+	KeyEnv       string   `json:"keyEnv,omitempty"`
+	Enabled      bool     `json:"enabled"`
+	AllowModel   bool     `json:"allowModel"`
+	AllowACP     bool     `json:"allowAcp"`
+	VisualCanvas bool     `json:"visualCanvas,omitempty"`
+	Tools        []string `json:"tools"`
 }
 type MCPClient struct {
-	cfg              MCPConfig
-	peer             *Peer
-	http             *http.Client
-	version, session string
-	seq              atomic.Int64
-	modern           bool
-	cwd              string
-	capabilities     Obj
-	toolHeadersMu    sync.RWMutex
-	toolHeaders      map[string][]mcpHeaderParam
+	cfg                                  MCPConfig
+	peer                                 *Peer
+	http                                 *http.Client
+	version, session                     string
+	seq                                  atomic.Int64
+	closed                               atomic.Bool
+	visualListTimeout, visualCallTimeout time.Duration // optional internal test seams
+	modern                               bool
+	cwd                                  string
+	capabilities                         Obj
+	toolHeadersMu                        sync.RWMutex
+	toolHeaders                          map[string][]mcpHeaderParam
 }
 
 func validateMCP(c Config) error {
@@ -67,9 +70,14 @@ func validateMCP(c Config) error {
 	return nil
 }
 func newMCP(ctx context.Context, c MCPConfig, cwd string) (*MCPClient, error) {
+	if c.VisualCanvas && c.Transport == "stdio" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+	}
 	m := &MCPClient{cfg: c, cwd: cwd, http: &http.Client{Timeout: 120 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	if c.Transport == "stdio" {
-		p, e := startPeer(Agent{Name: c.Name, Command: c.Command, Args: c.Args}, cwd, func(Obj) {}, func(Obj) Obj { return Obj{"outcome": Obj{"outcome": "cancelled"}} })
+		p, e := startPeerMode(Agent{Name: c.Name, Command: c.Command, Args: c.Args}, cwd, func(Obj) {}, func(Obj) Obj { return Obj{"outcome": Obj{"outcome": "cancelled"}} }, c.VisualCanvas)
 		if e != nil {
 			return nil, e
 		}
@@ -155,8 +163,20 @@ func (m *MCPClient) legacyProbeError(err error) bool {
 }
 
 func (m *MCPClient) call(ctx context.Context, method string, params Obj) (Obj, error) {
+	if m.peer != nil && m.cfg.VisualCanvas && method == "tools/call" {
+		timeout := m.visualCallTimeout
+		if timeout <= 0 {
+			timeout = 120 * time.Second
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if m.closed.Load() {
+		return nil, errors.New("MCP client closed; start a fresh authorized session")
 	}
 	if m.modern {
 		// Per-request transport metadata is separate from user-supplied arguments.
@@ -199,7 +219,7 @@ func (m *MCPClient) checkResult(r Obj, e error) (Obj, error) {
 }
 func (m *MCPClient) notify(ctx context.Context, method string, params Obj) error {
 	if m.peer != nil {
-		return m.peer.wire.send(RPC{Version: "2.0", Method: method, Params: params})
+		return m.peer.sendRequest(ctx, RPC{Version: "2.0", Method: method, Params: params})
 	}
 	_, e := m.request(ctx, "POST", RPC{Version: "2.0", Method: method, Params: params})
 	return e
@@ -308,6 +328,9 @@ func encodeMCPHeader(v string) string {
 }
 
 func (m *MCPClient) close() {
+	if m.closed.Swap(true) {
+		return
+	}
 	if m.peer != nil {
 		m.peer.close()
 		return
@@ -319,6 +342,15 @@ func (m *MCPClient) close() {
 	}
 }
 func (m *MCPClient) list(ctx context.Context, method, key string) ([]Obj, error) {
+	if m.peer != nil && m.cfg.VisualCanvas {
+		timeout := m.visualListTimeout
+		if timeout <= 0 {
+			timeout = 15 * time.Second
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	out := []Obj{}
 	cursor := ""
 	for i := 0; i < 32; i++ {
@@ -392,14 +424,30 @@ func (a *App) importMCP(ctx context.Context, s *Session, c Config) (map[string]i
 		if !m.Enabled || !(m.AllowModel || selected[m.Name] && m.AllowACP) || !mcpPolicyAllowed(c, m) || !sessionMCPAllowed(c, s, m) {
 			continue
 		}
-		cl, e := newMCP(ctx, m, s.Cwd)
+		var cl *MCPClient
+		var lease *visualMCPLease
+		var e error
+		if m.VisualCanvas && m.Transport == "stdio" {
+			cl, lease, e = a.acquireVisualMCP(ctx, s, c, m)
+		} else {
+			cl, e = newMCP(ctx, m, s.Cwd)
+		}
 		if e != nil {
 			a.emit(s.ID, "error", "MCP "+m.Name+": "+e.Error(), nil)
 			continue
 		}
-		clients = append(clients, cl)
+		if lease == nil {
+			clients = append(clients, cl)
+		}
 		tools, e := cl.list(ctx, "tools/list", "tools")
 		if e != nil {
+			if lease != nil {
+				a.closeVisualMCP(visualKey{s.ID, m.Name})
+			}
+			a.emit(s.ID, "error", "MCP "+m.Name+": "+e.Error(), nil)
+			continue
+		}
+		if e = a.requireVisualMCPCapability(s.ID, m.Name, lease, tools); e != nil {
 			a.emit(s.ID, "error", "MCP "+m.Name+": "+e.Error(), nil)
 			continue
 		}
@@ -429,6 +477,10 @@ func (a *App) importMCP(ctx context.Context, s *Session, c Config) (map[string]i
 	}
 	return out, clients
 }
+
+var errMCPToolReported = errors.New("MCP tool reported error")
+var errMCPToolTruncated = errors.New("MCP tool output truncated")
+
 func (t importedTool) call(ctx context.Context, args Obj) (string, error) {
 	r, e := t.client.call(ctx, "tools/call", Obj{"name": t.name, "arguments": args})
 	if e != nil {
@@ -439,10 +491,10 @@ func (t importedTool) call(ctx context.Context, args Obj) (string, error) {
 		return "", e
 	}
 	if len(b) > 256<<10 {
-		return string(b[:256<<10]) + "\n[truncated]", errors.New("MCP tool output truncated")
+		return string(b[:256<<10]) + "\n[truncated]", errMCPToolTruncated
 	}
 	if r["isError"] == true {
-		return string(b), errors.New("MCP tool reported error")
+		return string(b), errMCPToolReported
 	}
 	return string(b), nil
 }
@@ -526,11 +578,25 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (result Obj, err error) {
 			}
 		}()
 	}
+	var guiKey visualKey
+	var guiLease *visualMCPLease
+	if found.VisualCanvas && found.Transport == "stdio" {
+		guiKey, guiLease, err = a.reserveGUIVisualMCP(*found)
+		if err != nil {
+			return nil, err
+		}
+		defer a.closeVisualMCP(guiKey)
+	}
 	m, e := newMCP(ctx, *found, cwd)
 	if e != nil {
 		return nil, e
 	}
 	defer m.close()
+	if guiLease != nil {
+		if e = a.attachGUIVisualMCP(guiKey, guiLease, m); e != nil {
+			return nil, e
+		}
+	}
 	op := str(p["operation"])
 	switch op {
 	case "inspect":
@@ -574,6 +640,10 @@ func (a *App) mcpOperation(ctx context.Context, p Obj) (result Obj, err error) {
 			if _, e := a.checkToolContext(ctx, scope); e != nil {
 				return nil, e
 			}
+		}
+		if found.VisualCanvas {
+			a.visualServerOperation(found.Name, "", true)
+			defer a.visualServerOperation(found.Name, "", false)
 		}
 		return m.call(ctx, op, Obj{"name": str(p["name"]), "arguments": obj(p["arguments"])})
 	case "resources/read":
