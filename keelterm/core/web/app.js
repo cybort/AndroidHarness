@@ -15,6 +15,19 @@ $('close').onclick=()=>$('modal').close();$('dialogForm').onsubmit=async e=>{e.p
     warning.scrollIntoView({block:'nearest'});
   }else toast(e.message)
 }finally{$('submit').disabled=false}};
+const saveWarning=el('div','会话未保存，关闭后可能丢失。请检查存储空间和权限。');
+saveWarning.id='saveWarning';
+saveWarning.setAttribute('role','alert');
+saveWarning.hidden=true;
+const retrySave=btn('重试保存',async()=>{
+ retrySave.disabled=true;
+ try{await api('retry-save',{});await refresh()}
+ catch(e){toast('保存失败：'+e.message)}
+ finally{retrySave.disabled=false}
+});
+saveWarning.append(retrySave);
+$('permissions').before(saveWarning);
+
 let seenScheduleNotices=null;
 function showScheduleNotices(sessions){
  const next=new Set(),changed=[];
@@ -25,7 +38,7 @@ function showScheduleNotices(sessions){
  seenScheduleNotices=next;
  if(changed.length)toast('定时任务有新报告 · '+[...new Set(changed)].join('、'));
 }
-async function refresh(){if(polling)return;polling=true;try{let preferenceEpoch=predictionEpoch;state=await api('state');if(!predictionSaving&&preferenceEpoch===predictionEpoch)predictionsEnabled=state.predictionsEnabled===true;showScheduleNotices(state.sessions);$('status').textContent='● ONLINE · '+state.sessions.length+' sessions · WASI '+(state.executionBackends?.wazero?.available?'ON':'OFF')+' · NATIVE '+(state.config.sandbox?.trustedNative?'ON':'OFF');renderPermissions();if(current&&!state.sessions.some(x=>x.id===current)){current=null;session=null}if(!current&&state.sessions.length)current=state.sessions[0].id;renderSessionList();let selected=$('tools').value;let ts=select([['','执行已注册工具…'],...state.tools.filter(x=>x.available!==false).map(x=>[x.name,x.name+(x.backend==='wazero'?' · WASI':'')])]);$('tools').replaceChildren(...ts.children);$('tools').value=selected;if(current){let target=current;let data=await api('session?id='+encodeURIComponent(target));if(current===target){session=data;render();watchSession(target)}}else{session=null;render();watchSession(null)} }catch(e){$('status').textContent='○ OFFLINE';if(!state)toast(e.message+' — 请使用启动时显示的 GUI URL')}finally{polling=false}}
+async function refresh(){if(polling)return;polling=true;try{let preferenceEpoch=predictionEpoch;state=await api('state');saveWarning.hidden=!state.savePending;if(!predictionSaving&&preferenceEpoch===predictionEpoch)predictionsEnabled=state.predictionsEnabled===true;showScheduleNotices(state.sessions);$('status').textContent='● ONLINE · '+state.sessions.length+' sessions · WASI '+(state.executionBackends?.wazero?.available?'ON':'OFF')+' · NATIVE '+(state.config.sandbox?.trustedNative?'ON':'OFF');renderPermissions();if(current&&!state.sessions.some(x=>x.id===current)){current=null;session=null}if(!current&&state.sessions.length)current=state.sessions[0].id;renderSessionList();let selected=$('tools').value;let ts=select([['','执行已注册工具…'],...state.tools.filter(x=>x.available!==false).map(x=>[x.name,x.name+(x.backend==='wazero'?' · WASI':'')])]);$('tools').replaceChildren(...ts.children);$('tools').value=selected;if(current){let target=current;let data=await api('session?id='+encodeURIComponent(target));if(current===target){session=data;render();watchSession(target)}}else{session=null;render();watchSession(null)} }catch(e){$('status').textContent='○ OFFLINE';if(!state)toast(e.message+' — 请使用启动时显示的 GUI URL')}finally{polling=false}}
 let predictionsEnabled=false,predictionSaving=false,predictionEpoch=0;
 let replySignature='';
 function renderReplies(){
