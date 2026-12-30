@@ -14,3 +14,8 @@
 #replies:not([hidden]){display:flex;flex-wrap:wrap;gap:6px;max-height:min(18dvh,132px);overflow:auto;margin-bottom:8px}
 #replies button{max-width:100%;text-align:left;overflow-wrap:anywhere;padding:6px 10px;border-radius:12px;font-size:13px}
 @media(max-width:600px){#replies:not([hidden]){flex-wrap:nowrap}#replies button{flex:none;max-width:80%}.toolbar{flex-wrap:wrap}}
+
+.session-heading{flex:1;min-width:0}
+.session-heading #title{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.top .actions{max-width:60%}
+@media(max-width:680px){.top .actions{max-width:50%}}
